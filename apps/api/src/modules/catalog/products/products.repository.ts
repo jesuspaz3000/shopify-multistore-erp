@@ -4,7 +4,7 @@ import { and, asc, count, desc, eq, ilike, inArray, isNull, like, max, min, ne, 
 import { DB, type Database, type Tx } from '../../../shared/database/database.module.js';
 import { inventoryItems } from '../../inventory/infrastructure/persistence/inventory.schema.js';
 import { shops } from '../../shops/shops.schema.js';
-import { shopifyResourceLinks } from '../../sync/infrastructure/persistence/sync.schema.js';
+import { shopifyProductPushes, shopifyResourceLinks } from '../../sync/infrastructure/persistence/sync.schema.js';
 import {
   productOptions,
   productOptionValues,
@@ -412,5 +412,54 @@ export class ProductsRepository {
   async linkOptionValues(tenantId: number, links: { variantId: number; optionValueId: number }[], tx: Executor) {
     if (links.length === 0) return;
     await tx.insert(variantOptionValues).values(links.map((l) => ({ tenantId, ...l })));
+  }
+
+  /**
+   * Pone en cola el envío a Shopify de los productos en cada tienda CONECTADA donde están vinculados.
+   * Va en la misma transacción que el cambio (si se revierte, no se envía nada). Uno por (tienda, producto):
+   * si ya estaba en cola, solo sube la revisión. Devuelve las tiendas encoladas.
+   */
+  async enqueueShopifyPush(tenantId: number, productIds: number[], tx: Executor): Promise<number> {
+    if (productIds.length === 0) return 0;
+    const result = await tx.execute(sql`
+      insert into ${shopifyProductPushes} (tenant_id, shop_id, product_id)
+      select l.tenant_id, l.shop_id, l.erp_id
+      from shopify_resource_links l
+      join shops s on s.id = l.shop_id and s.status = 'installed'
+      where l.tenant_id = ${tenantId} and l.resource_type = 'PRODUCT' and l.unlinked_at is null
+        and l.erp_id in (${sql.join(productIds, sql`, `)})
+      on conflict (shop_id, product_id) do update set
+        status = 'pending', revision = ${shopifyProductPushes}.revision + 1, attempts = 0,
+        next_attempt_at = now(), last_error = null, updated_at = now()`);
+    return result.rowCount ?? 0;
+  }
+
+  /** Estado del envío a cada tienda donde está vinculado el producto (sin fila = al día desde la importación). */
+  async shopifyPushStatus(tenantId: number, productId: number, onlyShopIds: number[] | null, tx: Executor = this.db) {
+    const visible = onlyShopIds ? inArray(shops.id, onlyShopIds.length > 0 ? onlyShopIds : [-1]) : undefined;
+    return tx
+      .select({
+        shopId: shops.id,
+        shopName: shops.name,
+        status: shopifyProductPushes.status,
+        lastError: shopifyProductPushes.lastError,
+        pushedAt: shopifyProductPushes.pushedAt,
+      })
+      .from(shopifyResourceLinks)
+      .innerJoin(shops, eq(shops.id, shopifyResourceLinks.shopId))
+      .leftJoin(
+        shopifyProductPushes,
+        and(eq(shopifyProductPushes.shopId, shopifyResourceLinks.shopId), eq(shopifyProductPushes.productId, shopifyResourceLinks.erpId)),
+      )
+      .where(
+        and(
+          eq(shopifyResourceLinks.tenantId, tenantId),
+          eq(shopifyResourceLinks.resourceType, 'PRODUCT'),
+          eq(shopifyResourceLinks.erpId, productId),
+          isNull(shopifyResourceLinks.unlinkedAt),
+          visible,
+        ),
+      )
+      .orderBy(asc(shops.name));
   }
 }

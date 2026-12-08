@@ -1,9 +1,17 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, inArray, isNull, like, notInArray, or, sql } from 'drizzle-orm';
 import { DB, type Database, type Tx } from '../../../shared/database/database.module.js';
-import { media, products } from '../../catalog/infrastructure/persistence/catalog.schema.js';
+import { collections, media, productCollections, products } from '../../catalog/infrastructure/persistence/catalog.schema.js';
 import { locations, shopLocations } from '../../inventory/infrastructure/persistence/inventory.schema.js';
-import { type ShopifyResourceType, shopifyResourceLinks } from '../../sync/infrastructure/persistence/sync.schema.js';
+import { tenants } from '../../identity/identity.schema.js';
+import {
+  type ShopifyPollResult,
+  type ShopifyResourceType,
+  shopifyProductPushes,
+  shopifyResourceLinks,
+  shopifyStockPushes,
+  shopifySyncStates,
+} from '../../sync/infrastructure/persistence/sync.schema.js';
 
 type Executor = Database | Tx;
 
@@ -157,5 +165,225 @@ export class ShopifyImportRepository {
       .insert(shopLocations)
       .values({ ...values, shopifyUpdatedAt: new Date() })
       .onConflictDoUpdate({ target: [shopLocations.shopId, shopLocations.locationId], set: { ...shopify, shopifyUpdatedAt: new Date() } });
+  }
+
+  // ---------- colecciones ----------
+
+  /** De las colecciones indicadas, las vigentes de la empresa. */
+  async activeCollectionIds(tenantId: number, ids: number[], tx: Executor = this.db): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const rows = await tx
+      .select({ id: collections.id })
+      .from(collections)
+      .where(and(eq(collections.tenantId, tenantId), inArray(collections.id, ids), isNull(collections.deletedAt)));
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Colección vigente con esa URL que aún no está vinculada a la tienda (para no duplicarla). */
+  async unlinkedCollectionByHandle(tenantId: number, shopId: number, handle: string, tx: Executor = this.db) {
+    const linked = tx
+      .select({ id: shopifyResourceLinks.erpId })
+      .from(shopifyResourceLinks)
+      .where(and(eq(shopifyResourceLinks.shopId, shopId), eq(shopifyResourceLinks.resourceType, 'COLLECTION'), isNull(shopifyResourceLinks.unlinkedAt)));
+    const [row] = await tx
+      .select({ id: collections.id })
+      .from(collections)
+      .where(and(eq(collections.tenantId, tenantId), isNull(collections.deletedAt), eq(collections.handle, handle), notInArray(collections.id, linked)))
+      .limit(1);
+    return row?.id;
+  }
+
+  async takenCollectionHandles(tenantId: number, base: string, tx: Executor = this.db): Promise<Set<string>> {
+    const rows = await tx
+      .select({ handle: collections.handle })
+      .from(collections)
+      .where(and(eq(collections.tenantId, tenantId), isNull(collections.deletedAt), or(eq(collections.handle, base), like(collections.handle, `${base}-%`))));
+    return new Set(rows.map((r) => r.handle));
+  }
+
+  async insertCollection(values: typeof collections.$inferInsert, tx: Tx): Promise<number> {
+    const [row] = await tx.insert(collections).values(values).returning({ id: collections.id });
+    return row.id;
+  }
+
+  async updateCollection(tenantId: number, id: number, values: Partial<typeof collections.$inferInsert>, tx: Tx): Promise<void> {
+    await tx.update(collections).set(values).where(and(eq(collections.tenantId, tenantId), eq(collections.id, id)));
+  }
+
+  /**
+   * Iguala la colección a Shopify en los productos de ESTA tienda: quita los vinculados a la tienda que ya
+   * no están y agrega los indicados. Los productos que no están en la tienda (solo ERP u otra tienda) no se tocan.
+   */
+  async replaceCollectionProducts(tenantId: number, shopId: number, collectionId: number, productIds: number[], tx: Tx): Promise<void> {
+    const inShop = tx
+      .select({ id: shopifyResourceLinks.erpId })
+      .from(shopifyResourceLinks)
+      .where(and(eq(shopifyResourceLinks.shopId, shopId), eq(shopifyResourceLinks.resourceType, 'PRODUCT'), isNull(shopifyResourceLinks.unlinkedAt)));
+    await tx
+      .delete(productCollections)
+      .where(and(eq(productCollections.tenantId, tenantId), eq(productCollections.collectionId, collectionId), inArray(productCollections.productId, inShop)));
+    if (productIds.length > 0) {
+      await tx
+        .insert(productCollections)
+        .values([...new Set(productIds)].map((productId) => ({ tenantId, productId, collectionId })))
+        .onConflictDoNothing();
+    }
+  }
+
+  // ---------- un producto / protecciones ----------
+
+  /** GID del producto en la tienda (undefined si no está vinculado). */
+  async productGid(shopId: number, productId: number, tx: Executor = this.db): Promise<string | undefined> {
+    const [row] = await tx
+      .select({ gid: shopifyResourceLinks.shopifyGid })
+      .from(shopifyResourceLinks)
+      .where(
+        and(
+          eq(shopifyResourceLinks.shopId, shopId),
+          eq(shopifyResourceLinks.resourceType, 'PRODUCT'),
+          eq(shopifyResourceLinks.erpId, productId),
+          isNull(shopifyResourceLinks.unlinkedAt),
+        ),
+      )
+      .limit(1);
+    return row?.gid;
+  }
+
+  /** Productos con cambios del ERP aún no entregados a la tienda (no se pisan al traer de Shopify). */
+  async productsWithPendingPush(shopId: number, productIds: number[], tx: Executor = this.db): Promise<Set<number>> {
+    if (productIds.length === 0) return new Set();
+    const rows = await tx
+      .select({ id: shopifyProductPushes.productId })
+      .from(shopifyProductPushes)
+      .where(
+        and(
+          eq(shopifyProductPushes.shopId, shopId),
+          inArray(shopifyProductPushes.productId, productIds),
+          inArray(shopifyProductPushes.status, ['pending', 'processing', 'error']),
+        ),
+      );
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Bodegas de la tienda en modo espejo: solo en ellas el stock de Shopify es el mismo que el del ERP. */
+  async mirrorLocationIds(shopId: number, tx: Executor = this.db): Promise<Set<number>> {
+    const rows = await tx
+      .select({ id: shopLocations.locationId })
+      .from(shopLocations)
+      .where(and(eq(shopLocations.shopId, shopId), eq(shopLocations.stockSyncMode, 'MIRROR')));
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Ítems con un envío de stock a la tienda aún sin entregar (Shopify todavía no tiene el valor del ERP). */
+  async itemsWithPendingStockPush(shopId: number, itemIds: number[], tx: Executor = this.db): Promise<Set<number>> {
+    if (itemIds.length === 0) return new Set();
+    const rows = await tx
+      .select({ id: shopifyStockPushes.inventoryItemId })
+      .from(shopifyStockPushes)
+      .where(
+        and(
+          eq(shopifyStockPushes.shopId, shopId),
+          inArray(shopifyStockPushes.inventoryItemId, itemIds),
+          inArray(shopifyStockPushes.status, ['pending', 'processing', 'error']),
+        ),
+      );
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Iguala las colecciones del producto a las que tiene en la tienda (solo las colecciones vinculadas a ella). */
+  async setProductShopCollections(tenantId: number, shopId: number, productId: number, collectionIds: number[], tx: Tx): Promise<void> {
+    const inShop = tx
+      .select({ id: shopifyResourceLinks.erpId })
+      .from(shopifyResourceLinks)
+      .where(and(eq(shopifyResourceLinks.shopId, shopId), eq(shopifyResourceLinks.resourceType, 'COLLECTION'), isNull(shopifyResourceLinks.unlinkedAt)));
+    await tx
+      .delete(productCollections)
+      .where(and(eq(productCollections.tenantId, tenantId), eq(productCollections.productId, productId), inArray(productCollections.collectionId, inShop)));
+    if (collectionIds.length > 0) {
+      await tx
+        .insert(productCollections)
+        .values(collectionIds.map((collectionId) => ({ tenantId, productId, collectionId })))
+        .onConflictDoNothing();
+    }
+  }
+
+  // ---------- sincronización periódica ----------
+
+  async tenantSlug(tenantId: number): Promise<string> {
+    const [row] = await this.db.select({ slug: tenants.slug }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+    return row?.slug ?? '';
+  }
+
+  /** Desde cuándo buscar cambios: tras una importación completa, desde que empezó. */
+  async setCursor(tenantId: number, shopId: number, cursorAt: Date): Promise<void> {
+    await this.db
+      .insert(shopifySyncStates)
+      .values({ tenantId, shopId, cursorAt })
+      .onConflictDoUpdate({ target: shopifySyncStates.shopId, set: { cursorAt, updatedAt: new Date() } });
+  }
+
+  /**
+   * Toma las tiendas conectadas que toca revisar (no revisadas en `everyMs`) y las bloquea 10 minutos
+   * (SKIP LOCKED: con varias instancias de la API, cada tienda la revisa una sola).
+   */
+  async claimDuePolls(everyMs: number): Promise<{ tenantId: number; shopId: number; cursorAt: Date | null }[]> {
+    await this.db.execute(sql`
+      insert into ${shopifySyncStates} (tenant_id, shop_id)
+      select tenant_id, id from shops where status = 'installed'
+      on conflict (shop_id) do nothing`);
+    const result = await this.db.execute<Record<string, unknown>>(sql`
+      update ${shopifySyncStates} set locked_until = now() + interval '10 minutes', updated_at = now()
+      where id in (
+        select ss.id from ${shopifySyncStates} ss
+        join shops s on s.id = ss.shop_id and s.status = 'installed'
+        where (ss.locked_until is null or ss.locked_until < now())
+          and (ss.last_run_at is null or ss.last_run_at <= now() - make_interval(secs => ${Math.floor(everyMs / 1000)}))
+        order by ss.last_run_at nulls first
+        for update of ss skip locked
+      )
+      returning tenant_id, shop_id, cursor_at`);
+    return result.rows.map((r) => ({
+      tenantId: Number(r.tenant_id),
+      shopId: Number(r.shop_id),
+      cursorAt: r.cursor_at ? new Date(r.cursor_at as string) : null,
+    }));
+  }
+
+  /** Toma una tienda conectada para revisarla ya (undefined si otra instancia la está revisando). */
+  async claimShopPoll(shopId: number): Promise<{ tenantId: number; shopId: number; cursorAt: Date | null } | undefined> {
+    await this.db.execute(sql`
+      insert into ${shopifySyncStates} (tenant_id, shop_id)
+      select tenant_id, id from shops where id = ${shopId} and status = 'installed'
+      on conflict (shop_id) do nothing`);
+    const result = await this.db.execute<Record<string, unknown>>(sql`
+      update ${shopifySyncStates} ss set locked_until = now() + interval '10 minutes', updated_at = now()
+      from shops s
+      where ss.shop_id = ${shopId} and s.id = ss.shop_id and s.status = 'installed'
+        and (ss.locked_until is null or ss.locked_until < now())
+      returning ss.tenant_id, ss.shop_id, ss.cursor_at`);
+    const r = result.rows[0];
+    return r ? { tenantId: Number(r.tenant_id), shopId: Number(r.shop_id), cursorAt: r.cursor_at ? new Date(r.cursor_at as string) : null } : undefined;
+  }
+
+  /** Tienda importada antes de existir la sincronización: se busca desde el último dato traído. */
+  async lastSyncedAt(shopId: number): Promise<Date | null> {
+    const [row] = await this.db
+      .select({ at: sql<string | null>`max(${shopifyResourceLinks.syncedAt})` })
+      .from(shopifyResourceLinks)
+      .where(eq(shopifyResourceLinks.shopId, shopId));
+    return row?.at ? new Date(row.at) : null;
+  }
+
+  /** Fin de la revisión: libera la tienda; si salió bien, avanza el cursor. */
+  async finishPoll(shopId: number, outcome: { cursorAt: Date; result: ShopifyPollResult } | { error: string }): Promise<void> {
+    const ok = 'result' in outcome;
+    await this.db
+      .update(shopifySyncStates)
+      .set({
+        lockedUntil: null,
+        lastRunAt: new Date(),
+        ...(ok ? { cursorAt: outcome.cursorAt, lastResult: outcome.result, lastError: null } : { lastError: outcome.error.slice(0, 1000) }),
+      })
+      .where(eq(shopifySyncStates.shopId, shopId));
   }
 }

@@ -12,6 +12,7 @@ import {
   type ProductResponse,
   type ProductsQuery,
   productsQuerySchema,
+  type RetryProductPushResponse,
 } from '@erp/contracts';
 import { z } from 'zod';
 import { CurrentAuth } from '../../../shared/http/current-auth.decorator.js';
@@ -90,6 +91,17 @@ export class ProductsController {
     @Body({ schema: productInputSchema }) body: ProductData,
   ): Promise<ProductResponse> {
     return this.products.update(tenant, auth.user.id, productId, body);
+  }
+
+  @Post(':productId/shopify-push')
+  @HttpCode(200)
+  @RequirePermission('catalog:write')
+  @ApiOperation({ summary: 'Volver a enviar el producto a las tiendas Shopify donde está (ej. tras un error)' })
+  retryShopifyPush(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('productId', { schema: productIdSchema }) productId: number,
+  ): Promise<RetryProductPushResponse> {
+    return this.products.retryShopifyPush(tenant, productId);
   }
 
   @Delete(':productId')

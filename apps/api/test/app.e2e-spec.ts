@@ -10,6 +10,10 @@ import { AppModule } from './../src/app.module.js';
 import { auditLogs } from './../src/modules/audit/audit.schema.js';
 import { shops } from './../src/modules/shops/shops.schema.js';
 import { ShopifyConnectionService } from './../src/modules/shopify/index.js';
+import { ShopifyPollService } from './../src/modules/shopify/poll/shopify-poll.service.js';
+import { ShopifyProductPushService } from './../src/modules/shopify/product-push/shopify-product-push.service.js';
+import { ShopifyStockPushService } from './../src/modules/shopify/stock-push/shopify-stock-push.service.js';
+import { shopifyStockPushes } from './../src/modules/sync/infrastructure/persistence/sync.schema.js';
 import { parseTaxonomy } from './../src/modules/catalog/taxonomy/taxonomy-parser.js';
 import { TaxonomyRepository } from './../src/modules/catalog/taxonomy/taxonomy.repository.js';
 import { tenants, tenantUsers, users } from './../src/modules/identity/identity.schema.js';
@@ -379,6 +383,26 @@ describe('API (e2e)', () => {
         variants: [variant(3, 'Default Title', [{ name: 'Title', value: 'Default Title' }], 'IMP-TAZA')],
       };
       const catalog = [polera, taza];
+      // Una colección manual (solo la polera) y una automática (por reglas; ambos productos).
+      const shopifyCollections: {
+        id: string;
+        title: string;
+        handle: string;
+        descriptionHtml: string;
+        ruleSet: { appliedDisjunctively: boolean; rules: { column: string; relation: string; condition: string }[] } | null;
+        products: string[];
+      }[] = [
+        { id: gid('Collection', 1), title: 'Hydrogen', handle: 'hydrogen', descriptionHtml: '', ruleSet: null, products: [gid('Product', 1)] },
+        {
+          id: gid('Collection', 2),
+          title: 'Automated Collection',
+          handle: 'automated-collection',
+          descriptionHtml: '',
+          ruleSet: { appliedDisjunctively: false, rules: [{ column: 'VARIANT_PRICE', relation: 'GREATER_THAN', condition: '20.00' }] },
+          products: [gid('Product', 1), gid('Product', 2)],
+        },
+      ];
+      const collectionCreates: Record<string, unknown>[] = [];
       const levels: Record<string, Record<string, number>> = {
         [gid('Location', 1)]: { [gid('InventoryItem', 1)]: 5, [gid('InventoryItem', 2)]: -2 },
         [gid('Location', 2)]: { [gid('InventoryItem', 3)]: 7 },
@@ -400,6 +424,10 @@ describe('API (e2e)', () => {
 
       const realFetch = globalThis.fetch;
       let imageDownloads = 0;
+      const stockPushes: Record<string, unknown>[] = [];
+      let failStockPushes = false;
+      const productPushes: { identifier: { id: string }; input: Record<string, unknown> & { variants: Record<string, unknown>[] } }[] = [];
+      let failProductPushes = false;
       vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
         const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -411,7 +439,85 @@ describe('API (e2e)', () => {
         if (url.endsWith('/admin/oauth/access_token')) {
           return json({ access_token: 'shpat_import', scope: 'write_products,write_inventory,read_locations,write_files,write_publications', expires_in: 86399 });
         }
-        const { query, variables } = JSON.parse(init?.body as string) as { query: string; variables: { id?: string } };
+        const { query, variables } = JSON.parse(init?.body as string) as { query: string; variables: { id?: string } & Record<string, unknown> };
+        // Envío de stock del ERP: se registra lo que llega (y puede fallar a pedido del test).
+        if (query.includes('mutation ErpStockPush')) {
+          stockPushes.push(variables);
+          return json({
+            data: {
+              inventoryAdjustQuantities: failStockPushes
+                ? { inventoryAdjustmentGroup: null, userErrors: [{ field: ['input'], message: 'Ubicación inactiva' }] }
+                : { inventoryAdjustmentGroup: { id: gid('InventoryAdjustmentGroup', stockPushes.length) }, userErrors: [] },
+            },
+          });
+        }
+        // Envío de productos del ERP (productSet): devuelve las variantes en el orden enviado.
+        if (query.includes('mutation ErpProductPush')) {
+          const sent = variables as unknown as (typeof productPushes)[number];
+          productPushes.push(sent);
+          if (failProductPushes) return json({ data: { productSet: { product: null, userErrors: [{ field: ['input'], message: 'Handle ya en uso', code: 'TAKEN' }] } } });
+          const target = catalog.find((p) => p.id === sent.identifier.id)!;
+          // Colecciones manuales: el producto queda exactamente en las enviadas.
+          const sentCollections = (sent.input as { collections?: string[] }).collections;
+          if (sentCollections) {
+            for (const c of shopifyCollections.filter((x) => !x.ruleSet)) {
+              c.products = c.products.filter((id) => id !== target.id);
+              if (sentCollections.includes(c.id)) c.products.push(target.id);
+            }
+          }
+          target.updatedAt = `2026-11-0${2 + productPushes.length}T10:00:00Z`; // Shopify cambia su updatedAt
+          return json({
+            data: {
+              productSet: {
+                product: {
+                  id: target.id,
+                  updatedAt: target.updatedAt,
+                  variants: page(
+                    sent.input.variants.map((v, i) => {
+                      const n = typeof v.id === 'string' ? Number(v.id.split('/').pop()) : 100 + i;
+                      return { id: gid('ProductVariant', n), position: v.position, inventoryItem: { id: gid('InventoryItem', n) } };
+                    }),
+                  ),
+                },
+                userErrors: [],
+              },
+            },
+          });
+        }
+        if (query.includes('query ImportProductExtras')) {
+          const found = catalog.find((p) => p.id === variables.id);
+          if (!found) return json({ data: { product: null } });
+          return json({
+            data: {
+              product: {
+                collections: { nodes: shopifyCollections.filter((c) => c.products.includes(found.id)).map((c) => ({ id: c.id })) },
+                variants: page(
+                  found.variants.map((v) => ({
+                    inventoryItem: {
+                      id: v.inventoryItem.id,
+                      inventoryLevels: {
+                        nodes: Object.entries(levels).flatMap(([location, byItem]) =>
+                          v.inventoryItem.id in byItem ? [{ location: { id: location }, quantities: [{ name: 'available', quantity: byItem[v.inventoryItem.id] }] }] : [],
+                        ),
+                      },
+                    },
+                  })),
+                ),
+              },
+            },
+          });
+        }
+        if (query.includes('query ImportCollectionProducts')) {
+          const found = shopifyCollections.find((c) => c.id === variables.id);
+          return json({ data: { collection: found ? { products: page(found.products.map((id) => ({ id }))) } : null } });
+        }
+        if (query.includes('query ImportCollections')) return json({ data: { collections: page(shopifyCollections.map(({ products: _p, ...c }) => c)) } });
+        if (query.includes('mutation ErpCollectionCreate')) {
+          collectionCreates.push(variables);
+          const input = (variables as { input: { title: string; handle: string } }).input;
+          shopifyCollections.push({ id: gid('Collection', 50), title: input.title, handle: input.handle, descriptionHtml: '', ruleSet: null, products: [] });
+          return json({ data: { collectionCreate: { collection: { id: gid('Collection', 50) }, userErrors: [] } } });
+        }
         if (query.includes('query ImportLocations')) return json({ data: { locations: page([
                 shopifyLocation(1, 'Almacén Central'),
                 shopifyLocation(2, 'bodega lima'),
@@ -465,6 +571,7 @@ describe('API (e2e)', () => {
         expect(first).toEqual({
           locations: { total: 3, created: 2, linked: 1 },
           products: { total: 2, created: 2, updated: 0, unchanged: 0, failed: 0 },
+          collections: { total: 2, created: 2, updated: 0 },
           stock: { adjusted: 3 }, // -2 en Shopify queda en 0 en el ERP (sin movimiento)
           warnings: [{ product: 'Taza', message: expect.stringMatching(/categoría/) }],
         });
@@ -498,6 +605,11 @@ describe('API (e2e)', () => {
           status: 'ACTIVE',
           category: { id: 'gid://shopify/TaxonomyCategory/sg-4-17-2-17', name: 'Tablas de snowboard' },
           options: [{ name: 'Talla', values: ['S', 'M'] }],
+          // La manual y la automática, como en Shopify.
+          collections: [
+            expect.objectContaining({ title: 'Automated Collection', type: 'SMART' }),
+            expect.objectContaining({ title: 'Hydrogen', handle: 'hydrogen', type: 'MANUAL' }),
+          ],
           media: [{ alt: 'Frente', mimeType: 'image/png', filename: 'polera.png' }], // nombre del archivo en Shopify
         });
         expect(detail.description).not.toContain('script');
@@ -529,7 +641,7 @@ describe('API (e2e)', () => {
 
         // Reimportar sin cambios: no duplica ni vuelve a descargar imágenes.
         const second = (await a.agent.post(importUrl).expect(200)).body;
-        expect(second).toMatchObject({ locations: { created: 0 }, products: { created: 0, updated: 0, unchanged: 2 }, stock: { adjusted: 0 } });
+        expect(second).toMatchObject({ collections: { created: 0, updated: 2 }, locations: { created: 0 }, products: { created: 0, updated: 0, unchanged: 2 }, stock: { adjusted: 0 } });
         expect((await a.agent.get(`${t}/products`).expect(200)).body.total).toBe(2);
 
         // Cambios en Shopify: renombrar, quitar una variante y vender 2 unidades.
@@ -554,6 +666,228 @@ describe('API (e2e)', () => {
           ['correction', 'SHOPIFY', -2],
           ['initial', 'SHOPIFY', 5],
         ]);
+
+        // ---------- ERP -> Shopify: los ajustes del ERP se envían como diferencia ----------
+        const pusher = app.get(ShopifyStockPushService);
+        const sItem = changed.variants[0].inventoryItemId; // talla S: 3 en Almacén Central
+        const adjustS = (delta: number, reason = 'received') =>
+          a.agent.post(`${t}/inventory/adjustments`).send({ locationId: central.id, reason, changes: [{ inventoryItemId: sItem, delta }] }).expect(200);
+        const lastPushStatus = async () =>
+          (await a.agent.get(`${t}/inventory/adjustments?inventoryItemId=${sItem}`).expect(200)).body.items[0].shopify;
+
+        await adjustS(5); // 3 -> 8
+        expect(stockPushes).toHaveLength(0); // queda en la cola (outbox), aún no se envió
+        expect(await lastPushStatus()).toMatchObject({ status: 'pending' });
+        expect(await pusher.processDue()).toBe(1);
+        expect(stockPushes[0]).toEqual({
+          key: expect.stringMatching(/^erp-stock-push-\d+$/),
+          input: {
+            name: 'available',
+            reason: 'received',
+            referenceDocumentUri: expect.stringMatching(/^gid:\/\/erp\/InventoryAdjustment\/\d+$/),
+            // Diferencia (no el total) y sin comparar: no se pisan ventas hechas en Shopify mientras tanto.
+            changes: [{ delta: 5, inventoryItemId: gid('InventoryItem', 1), locationId: gid('Location', 1), changeFromQuantity: null }],
+          },
+        });
+        expect(await lastPushStatus()).toEqual({ status: 'done', message: null });
+        expect(await pusher.processDue()).toBe(0); // nunca se envía dos veces
+
+        // Regla de la bodega para esa tienda: publicar el 50 %. De 8 a 10 lo publicado pasa de 4 a 5: se envía +1.
+        await a.agent
+          .put(`${t}/locations/${central.id}/shops`)
+          .send({ shops: [{ shopId: shop.id, stockSyncMode: 'PERCENTAGE', stockPercentage: 50 }] })
+          .expect(200);
+        await adjustS(2);
+        await pusher.processDue();
+        expect(stockPushes[1]).toMatchObject({ input: { changes: [{ delta: 1 }] } });
+        await adjustS(1); // 10 -> 11: con 50 % sigue en 5, no hay nada que enviar
+        expect(await lastPushStatus()).toBeNull();
+        expect(await pusher.processDue()).toBe(0);
+
+        // Si Shopify rechaza: se reintenta solo; agotados los reintentos queda en error y se reintenta a mano.
+        await a.agent
+          .put(`${t}/locations/${central.id}/shops`)
+          .send({ shops: [{ shopId: shop.id, stockSyncMode: 'MIRROR' }] })
+          .expect(200);
+        failStockPushes = true;
+        await adjustS(-2, 'damaged');
+        await pusher.processDue();
+        expect(await lastPushStatus()).toEqual({ status: 'pending', message: 'Shopify: Ubicación inactiva' });
+        await app.get<Database>(DB).update(shopifyStockPushes).set({ attempts: 6, nextAttemptAt: new Date() }).where(eq(shopifyStockPushes.status, 'pending'));
+        await pusher.processDue();
+        expect(await lastPushStatus()).toMatchObject({ status: 'error' });
+        failStockPushes = false;
+        expect((await a.agent.post(`${t}/inventory/shopify-pushes/retry`).expect(200)).body).toEqual({ retried: 1 });
+        await pusher.processDue();
+        expect(await lastPushStatus()).toEqual({ status: 'done', message: null });
+        const [failed, retried] = stockPushes.slice(-2);
+        expect(retried.key).toBe(failed.key); // misma clave de idempotencia: Shopify lo aplica una sola vez
+        expect(retried).toMatchObject({ input: { reason: 'damaged', changes: [{ delta: -2 }] } });
+
+        // Un producto que aún no está en Shopify no se envía.
+        const localStocked = (
+          await a.agent
+            .post(`${t}/products`)
+            .send({ title: 'Solo ERP con stock', variants: [{ optionValues: [], price: '1', quantities: [{ locationId: central.id, quantity: 4 }] }] })
+            .expect(201)
+        ).body;
+        const localKardex = (await a.agent.get(`${t}/inventory/adjustments?inventoryItemId=${localStocked.variants[0].inventoryItemId}`).expect(200)).body;
+        expect(localKardex.items[0].shopify).toBeNull();
+        expect(await pusher.processDue()).toBe(0);
+        // Otra empresa no puede reintentar los envíos de A (solo ve los suyos).
+        expect((await b.agent.post(`/tenants/${b.slug}/inventory/shopify-pushes/retry`).expect(200)).body).toEqual({ retried: 0 });
+
+        // ---------- ERP -> Shopify: los cambios del producto se envían a su tienda ----------
+        const productPusher = app.get(ShopifyProductPushService);
+        expect(await productPusher.processDue()).toBe(0); // lo que vino de Shopify (importación) no vuelve
+        const before = (await a.agent.get(`${t}/products/${poleraId}`).expect(200)).body;
+        expect(before.shopify).toEqual([{ shopId: shop.id, shopName: 'Tienda Importar', status: 'done', message: null, pushedAt: null }]);
+        const sVariant = before.variants[0];
+        const editPolera = (body: Record<string, unknown>) =>
+          a.agent.put(`${t}/products/${poleraId}`).send({
+            title: before.title,
+            status: 'ACTIVE',
+            categoryId: before.category.id,
+            ...body,
+          });
+        // Nueva descripción y una talla nueva (L) con 4 unidades en Almacén Central.
+        const firstSave = (await editPolera({
+          description: '<p>Nueva descripción</p>',
+          options: [{ name: 'Talla', values: ['S', 'L'] }],
+          variants: [
+            { id: sVariant.id, optionValues: ['S'], sku: 'IMP-POL-S', price: '59.90' },
+            { optionValues: ['L'], sku: 'IMP-POL-L', price: '59.90', quantities: [{ locationId: central.id, quantity: 4 }] },
+          ],
+        }).expect(200)).body;
+        // Dos guardados seguidos se envían una vez (con el último estado).
+        const edited = (await editPolera({
+          description: '<p>Nueva descripción</p>',
+          vendor: 'Yisus Lab',
+          options: [{ name: 'Talla', values: ['S', 'L'] }],
+          variants: [
+            { id: sVariant.id, optionValues: ['S'], sku: 'IMP-POL-S', price: '59.90' },
+            { id: firstSave.variants[1].id, optionValues: ['L'], sku: 'IMP-POL-L', price: '59.90' },
+          ],
+        }).expect(200)).body;
+        expect(edited.shopify).toMatchObject([{ status: 'pending' }]);
+        expect(productPushes).toHaveLength(0); // en la cola, aún no se envió
+        expect(await productPusher.processDue()).toBe(1);
+        expect(productPushes).toHaveLength(1);
+        const sent = productPushes[0];
+        expect(sent.identifier).toEqual({ id: gid('Product', 1) });
+        expect(sent.input).toMatchObject({
+          title: 'Polera Pro',
+          descriptionHtml: '<p>Nueva descripción</p>',
+          vendor: 'Yisus Lab',
+          status: 'ACTIVE',
+          category: 'gid://shopify/TaxonomyCategory/sg-4-17-2-17',
+          handle: 'polera-shopify',
+          productOptions: [{ name: 'Talla', position: 1, values: [{ name: 'S' }, { name: 'L' }] }],
+          // Sin tocar las colecciones en el ERP se envían las manuales que ya tenía (la automática no).
+          collections: [gid('Collection', 1)],
+        });
+        // La variante existente va con su id; la nueva sin id (Shopify la crea) y con su stock inicial.
+        expect(sent.input.variants[0]).toMatchObject({ id: gid('ProductVariant', 1), price: '59.90', sku: 'IMP-POL-S', optionValues: [{ optionName: 'Talla', name: 'S' }] });
+        expect(sent.input.variants[0]).not.toHaveProperty('inventoryQuantities');
+        expect(sent.input.variants[1]).not.toHaveProperty('id');
+        expect(sent.input.variants[1].inventoryQuantities).toEqual(
+          expect.arrayContaining([{ locationId: gid('Location', 1), name: 'available', quantity: 4 }]),
+        );
+        const pushed = (await a.agent.get(`${t}/products/${poleraId}`).expect(200)).body;
+        expect(pushed.shopify).toMatchObject([{ status: 'done', message: null, pushedAt: expect.any(String) }]);
+        expect(await productPusher.processDue()).toBe(0); // nada más que enviar
+        // La variante creada en Shopify quedó vinculada: su stock ya se envía por la cola de stock.
+        const lItem = pushed.variants[1].inventoryItemId;
+        await a.agent.post(`${t}/inventory/adjustments`).send({ locationId: central.id, reason: 'received', changes: [{ inventoryItemId: lItem, delta: 1 }] }).expect(200);
+        await pusher.processDue();
+        expect(stockPushes.at(-1)).toMatchObject({ input: { changes: [{ delta: 1, inventoryItemId: gid('InventoryItem', 101) }] } });
+        // Reimportar después del envío: el producto figura sin cambios (no pisa lo enviado).
+        expect((await a.agent.post(importUrl).expect(200)).body.products).toMatchObject({ updated: 0, unchanged: 2 });
+
+        // Colecciones desde la ficha: una nueva (se crea en Shopify al enviar); la automática no se elige a mano.
+        const collectionList = (await a.agent.get(`${t}/collections`).expect(200)).body as { id: number; title: string; type: string }[];
+        expect(collectionList.map((c) => [c.title, c.type])).toEqual([['Automated Collection', 'SMART'], ['Hydrogen', 'MANUAL']]);
+        const hydrogen = collectionList.find((c) => c.title === 'Hydrogen')!;
+        const smart = collectionList.find((c) => c.type === 'SMART')!;
+        const verano = (await a.agent.post(`${t}/collections`).send({ title: ' Verano 2027 ' }).expect(201)).body;
+        expect(verano).toMatchObject({ title: 'Verano 2027', handle: 'verano-2027', type: 'MANUAL' });
+        await a.agent.post(`${t}/collections`).send({ title: '' }).expect(400);
+        const withVariants = {
+          options: [{ name: 'Talla', values: ['S', 'L'] }],
+          variants: pushed.variants.map((v: { id: number; optionValues: string[]; sku: string }) => ({ id: v.id, optionValues: v.optionValues, sku: v.sku, price: '59.90' })),
+        };
+        await editPolera({ ...withVariants, collectionIds: [smart.id] }).expect(400);
+        const inCollections = (await editPolera({ ...withVariants, description: '<p>Nueva descripción</p>', vendor: 'Yisus Lab', collectionIds: [verano.id, hydrogen.id] }).expect(200)).body;
+        // La automática se conserva aunque no se envíe.
+        expect(inCollections.collections.map((c: { title: string }) => c.title)).toEqual(['Automated Collection', 'Hydrogen', 'Verano 2027']);
+        await productPusher.processDue();
+        expect(collectionCreates).toEqual([{ input: { title: 'Verano 2027', handle: 'verano-2027' } }]);
+        expect(productPushes.at(-1)!.input.collections).toEqual([gid('Collection', 1), gid('Collection', 50)]);
+        await editPolera({ ...withVariants, collectionIds: [verano.id] }).expect(200);
+        await productPusher.processDue();
+        expect(collectionCreates).toHaveLength(1); // ya está vinculada: no se vuelve a crear
+        expect(productPushes.at(-1)!.input.collections).toEqual([gid('Collection', 50)]);
+        await b.agent.get(`/tenants/${b.slug}/collections`).expect(200).expect([]);
+
+        // Error de Shopify: se reintenta; desde la ficha se puede volver a enviar. Las acciones en bloque también se envían.
+        failProductPushes = true;
+        await a.agent.post(`${t}/products/bulk`).send({ action: 'draft', ids: [poleraId] }).expect(200);
+        await productPusher.processDue();
+        expect((await a.agent.get(`${t}/products/${poleraId}`).expect(200)).body.shopify).toMatchObject([
+          { status: 'pending', message: 'Shopify: Handle ya en uso' },
+        ]);
+        failProductPushes = false;
+        expect((await a.agent.post(`${t}/products/${poleraId}/shopify-push`).expect(200)).body).toEqual({ queued: 1 });
+        await productPusher.processDue();
+        expect(productPushes.at(-1)!.input).toMatchObject({ status: 'DRAFT' });
+        expect((await a.agent.get(`${t}/products/${poleraId}`).expect(200)).body.shopify).toMatchObject([{ status: 'done' }]);
+        // Otra empresa no puede reenviar productos de A.
+        await b.agent.post(`/tenants/${b.slug}/products/${poleraId}/shopify-push`).expect(404);
+
+        // ---------- Shopify -> ERP sin importar todo: revisión periódica y "Traer de Shopify" ----------
+        const poller = app.get(ShopifyPollService);
+        const tazaId = list.items.find((p: { title: string }) => p.title === 'Taza').id;
+        const sAvailable = async () =>
+          (await a.agent.get(`${t}/products/${poleraId}`).expect(200)).body.variants.find((v: { sku: string }) => v.sku === 'IMP-POL-S').levels
+            .find((l: { locationId: number }) => l.locationId === central.id)?.available ?? 0;
+        // En Shopify: renombran la taza y la agregan a Hydrogen; se venden 2 tallas S.
+        Object.assign(taza, { title: 'Taza Grande', updatedAt: '2026-12-01T10:00:00Z' });
+        shopifyCollections.find((c) => c.title === 'Hydrogen')!.products.push(taza.id);
+        const sBefore = await sAvailable();
+        levels[gid('Location', 1)][gid('InventoryItem', 1)] = sBefore - 2;
+        // Y en el ERP alguien edita la polera, pero su envío aún no sale: manda el ERP (no se pisa).
+        Object.assign(polera, { title: 'Polera editada en Shopify', updatedAt: '2026-12-01T11:00:00Z' });
+        await a.agent.post(`${t}/products/bulk`).send({ action: 'activate', ids: [poleraId] }).expect(200);
+
+        expect(await poller.pollNow(shop.id)).toBe(true);
+        const tazaPolled = (await a.agent.get(`${t}/products/${tazaId}`).expect(200)).body;
+        expect(tazaPolled.title).toBe('Taza Grande');
+        expect(tazaPolled.collections.map((c: { title: string }) => c.title)).toEqual(['Automated Collection', 'Hydrogen']);
+        expect(await sAvailable()).toBe(sBefore - 2);
+        const sKardex = (await a.agent.get(`${t}/inventory/adjustments?inventoryItemId=${sItem}`).expect(200)).body.items[0];
+        expect(sKardex).toMatchObject({ source: 'SHOPIFY', delta: -2, shopify: null }); // lo que vino de Shopify no vuelve
+        expect((await a.agent.get(`${t}/products/${poleraId}`).expect(200)).body.title).toBe('Polera Pro'); // cambio del ERP sin enviar: se conserva
+        const shopsList = (await a.agent.get(`${t}/shops`).expect(200)).body.items;
+        expect(shopsList.find((x: { id: number }) => x.id === shop.id).shopify.lastSync).toMatchObject({
+          at: expect.any(String),
+          error: null,
+          result: { products: 1, stock: 1, failed: 0 },
+        });
+        await productPusher.processDue(); // ahora sí se envía la polera (el ERP manda)
+        expect(productPushes.at(-1)!.input).toMatchObject({ title: 'Polera Pro', status: 'ACTIVE' });
+
+        // "Traer de Shopify" desde la ficha: al instante, sin esperar la revisión periódica.
+        Object.assign(taza, { vendor: 'Otra Marca', updatedAt: '2026-12-02T10:00:00Z' });
+        levels[gid('Location', 2)][gid('InventoryItem', 3)] = 9; // Bodega Lima: 7 -> 9
+        const pull = (await a.agent.post(`${t}/shops/${shop.id}/shopify/products/${tazaId}/pull`).expect(200)).body;
+        // Avisa lo omitido (su categoría no está en la taxonomía cargada), como la importación.
+        expect(pull).toEqual({ stock: { adjusted: 1 }, warnings: [{ product: 'Taza Grande', message: expect.stringMatching(/categoría/) }] });
+        const tazaPulled = (await a.agent.get(`${t}/products/${tazaId}`).expect(200)).body;
+        expect(tazaPulled.vendor).toBe('Otra Marca');
+        expect(tazaPulled.variants[0].levels).toEqual(expect.arrayContaining([{ locationId: lima.id, available: 9 }]));
+        expect(await productPusher.processDue()).toBe(0); // traer de Shopify no genera envíos de vuelta
+        await a.agent.post(`${t}/shops/${shop.id}/shopify/products/${localStocked.id}/pull`).expect(404); // no está en la tienda
+        await b.agent.post(`/tenants/${b.slug}/shops/${shop.id}/shopify/products/${tazaId}/pull`).expect(404);
 
         // Otra empresa no puede importar la tienda de A.
         await b.agent.post(`/tenants/${b.slug}/shops/${shop.id}/shopify/import`).expect(404);

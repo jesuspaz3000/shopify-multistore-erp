@@ -95,6 +95,10 @@ export class StockService {
 
   async adjustments(tenant: TenantContext, query: AdjustmentsQuery): Promise<Paginated<AdjustmentResponse>> {
     const { items, total } = await this.repo.adjustmentsPage(tenant.tenantId, query);
+    const pushes = await this.repo.shopifyPushStatus(
+      tenant.tenantId,
+      items.map((a) => a.id),
+    );
     return paginated(
       items.map(({ firstName, lastName, ...row }) => ({
         ...row,
@@ -103,10 +107,16 @@ export class StockService {
         reason: row.reason as AdjustmentReason,
         source: row.source as AdjustmentResponse['source'],
         userName: firstName ? `${firstName} ${lastName ?? ''}`.trim() : null,
+        shopify: pushes.get(row.id) ?? null,
       })),
       total,
       query,
     );
+  }
+
+  /** Vuelve a la cola los envíos a Shopify que fallaron (tras agotar los reintentos automáticos). */
+  async retryShopifyPushes(tenant: TenantContext): Promise<{ retried: number }> {
+    return { retried: await this.repo.retryFailedPushes(tenant.tenantId) };
   }
 
   /** Disponible por bodega de cada ítem (lo usa el catálogo en la ficha de producto). */
@@ -122,7 +132,7 @@ export class StockService {
    */
   async seedInitialStock(
     tenantId: number,
-    userId: number,
+    userId: number | null,
     entries: { inventoryItemId: number; locationId: number; quantity: number }[],
     tx: Tx,
   ): Promise<void> {
@@ -158,7 +168,7 @@ export class StockService {
   async syncFromShopify(
     tenantId: number,
     shopId: number,
-    userId: number,
+    userId: number | null,
     entries: { inventoryItemId: number; locationId: number; available: number }[],
   ): Promise<number> {
     if (entries.length === 0) return 0;

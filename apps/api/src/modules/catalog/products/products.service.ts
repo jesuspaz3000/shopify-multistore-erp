@@ -12,7 +12,9 @@ import {
   type ProductListItem,
   type ProductResponse,
   type ProductsQuery,
+  type ProductShopifySync,
   type ProductStatus,
+  type RetryProductPushResponse,
   type WeightUnit,
 } from '@erp/contracts';
 import type { Tx } from '../../../shared/database/database.module.js';
@@ -21,6 +23,7 @@ import type { TenantContext } from '../../../shared/http/request-context.js';
 import { type AuditSource, AuditService } from '../../audit/audit.service.js';
 import { nextAvailableSlug, slugify } from '../../identity/slug.js';
 import { StockService } from '../../inventory/stock/stock.service.js';
+import { CollectionsService } from '../collections/collections.service.js';
 import { MediaService, mediaUrl } from '../media/media.service.js';
 import { sanitizeDescription } from './sanitize-description.js';
 import { type ProductRow, ProductsRepository } from './products.repository.js';
@@ -43,6 +46,7 @@ export class ProductsService {
     private readonly stock: StockService,
     private readonly media: MediaService,
     private readonly taxonomy: TaxonomyService,
+    private readonly collections: CollectionsService,
   ) {}
 
   async list(tenant: TenantContext, query: ProductsQuery): Promise<Paginated<ProductListItem>> {
@@ -83,7 +87,7 @@ export class ProductsService {
     return this.detail(tenant, await this.findOrFail(tenant, productId));
   }
 
-  async create(tenant: TenantContext, userId: number, input: ProductData, options: SaveOptions = {}): Promise<ProductResponse> {
+  async create(tenant: TenantContext, userId: number | null, input: ProductData, options: SaveOptions = {}): Promise<ProductResponse> {
     await this.assertSkusFree(tenant.tenantId, input, null);
     const categoryGid = await this.taxonomy.resolve(input.categoryId);
     const currency = await this.currency.of(tenant.tenantId);
@@ -104,6 +108,7 @@ export class ProductsService {
         );
         await this.saveVariants(tx, tenant.tenantId, userId, created.id, input, currency, true);
         await this.media.setProductMedia(tenant.tenantId, created.id, input.media, tx);
+        if (input.collectionIds) await this.collections.setProductCollections(tenant.tenantId, created.id, input.collectionIds, tx);
         await this.record(tx, tenant, userId, created.id, 'CREATE', { new: summary(input) }, options);
         return created;
       }),
@@ -114,7 +119,7 @@ export class ProductsService {
   /** Guarda el producto completo (datos, opciones y variantes). Las variantes con id se conservan. */
   async update(
     tenant: TenantContext,
-    userId: number,
+    userId: number | null,
     productId: number,
     input: ProductData,
     options: SaveOptions = {},
@@ -136,10 +141,13 @@ export class ProductsService {
         if (!updated) throw new ConflictException(STALE);
         await this.saveVariants(tx, tenant.tenantId, userId, productId, input, currency, false);
         await this.media.setProductMedia(tenant.tenantId, productId, input.media, tx);
+        if (input.collectionIds) await this.collections.setProductCollections(tenant.tenantId, productId, input.collectionIds, tx);
         await this.record(tx, tenant, userId, productId, 'UPDATE', {
           old: { title: current.title, status: current.status },
           new: summary(input),
         }, options);
+        // Cambio hecho en el ERP: se envía a las tiendas donde está (lo que viene de Shopify no vuelve).
+        if (options.source !== 'SHOPIFY_SYNC') await this.repo.enqueueShopifyPush(tenant.tenantId, [productId], tx);
         return updated;
       }),
     );
@@ -147,7 +155,7 @@ export class ProductsService {
   }
 
   /** Baja lógica del producto y sus variantes (los ítems de inventario se conservan). */
-  async remove(tenant: TenantContext, userId: number, productId: number): Promise<void> {
+  async remove(tenant: TenantContext, userId: number | null, productId: number): Promise<void> {
     const product = await this.findOrFail(tenant, productId);
     await this.repo.transaction(async (tx) => {
       await this.repo.softDeleteProduct(tenant.tenantId, productId, tx);
@@ -156,7 +164,7 @@ export class ProductsService {
   }
 
   /** Acción en bloque desde la lista (activar, borrador, archivar o eliminar varios). */
-  async bulk(tenant: TenantContext, userId: number, input: ProductBulkData): Promise<ProductBulkResponse> {
+  async bulk(tenant: TenantContext, userId: number | null, input: ProductBulkData): Promise<ProductBulkResponse> {
     return this.repo.transaction(async (tx) => {
       let affected: number[];
       if (input.action === 'delete') {
@@ -164,12 +172,32 @@ export class ProductsService {
         for (const id of affected) await this.repo.softDeleteProduct(tenant.tenantId, id, tx);
       } else {
         affected = await this.repo.setStatus(tenant.tenantId, input.ids, BULK_STATUS[input.action], tx);
+        await this.repo.enqueueShopifyPush(tenant.tenantId, affected, tx);
       }
       for (const id of affected) {
         await this.record(tx, tenant, userId, id, input.action === 'delete' ? 'DELETE' : 'UPDATE', { bulk: input.action });
       }
       return { affected: affected.length };
     });
+  }
+
+  /** Vuelve a poner en cola el envío del producto a sus tiendas (ej. tras un error). */
+  async retryShopifyPush(tenant: TenantContext, productId: number): Promise<RetryProductPushResponse> {
+    await this.findOrFail(tenant, productId);
+    const queued = await this.repo.transaction((tx) => this.repo.enqueueShopifyPush(tenant.tenantId, [productId], tx));
+    return { queued };
+  }
+
+  /**
+   * Producto completo para enviarlo a Shopify (sin request: lo usa el proceso de envío).
+   * undefined si ya no existe o se eliminó.
+   */
+  async forShopify(tenantId: number, productId: number): Promise<ProductResponse | undefined> {
+    const row = await this.repo.findById(tenantId, productId);
+    if (!row) return undefined;
+    // Solo se usan los datos del producto; las URL de imágenes (que llevan el slug) no se envían.
+    const context: TenantContext = { tenantId, slug: '', tenantUserId: 0, role: '', permissions: [], allowedShopIds: null };
+    return this.detail(context, row);
   }
 
   facets(tenant: TenantContext): Promise<ProductFacetsResponse> {
@@ -181,7 +209,7 @@ export class ProductsService {
   private async saveVariants(
     tx: Tx,
     tenantId: number,
-    userId: number,
+    userId: number | null,
     productId: number,
     input: ProductData,
     currency: string,
@@ -289,11 +317,13 @@ export class ProductsService {
   }
 
   private async detail(tenant: TenantContext, product: ProductRow): Promise<ProductResponse> {
-    const [{ options, values, variants, links }, currency, media, categories] = await Promise.all([
+    const [{ options, values, variants, links }, currency, media, categories, pushes, collections] = await Promise.all([
       this.repo.loadDetail(tenant.tenantId, product.id),
       this.currency.of(tenant.tenantId),
       this.media.productMedia(tenant, product.id),
       this.taxonomy.byIds(product.categoryGid ? [product.categoryGid] : []),
+      this.repo.shopifyPushStatus(tenant.tenantId, product.id, tenant.allowedShopIds),
+      this.collections.ofProduct(tenant.tenantId, product.id),
     ]);
     const levels = await this.stock.levelsByItem(
       tenant.tenantId,
@@ -313,6 +343,7 @@ export class ProductsService {
       productType: product.productType,
       category: (product.categoryGid && categories.get(product.categoryGid)) || null,
       status: product.status as ProductStatus,
+      collections,
       tags: product.tags,
       seoTitle: product.seoTitle,
       seoDescription: product.seoDescription,
@@ -339,6 +370,14 @@ export class ProductsService {
         available: (levels.get(item.id) ?? []).reduce((acc, l) => acc + l.available, 0),
         levels: levels.get(item.id) ?? [],
       })),
+      shopify: pushes.map((p): ProductShopifySync => ({
+        shopId: p.shopId,
+        shopName: p.shopName,
+        // Sin envío = llegó de Shopify y no se cambió en el ERP; "procesando" se muestra como en cola.
+        status: !p.status ? 'done' : p.status === 'processing' ? 'pending' : p.status,
+        message: p.lastError,
+        pushedAt: p.pushedAt?.toISOString() ?? null,
+      })),
       currency,
       version: product.version,
       createdAt: product.createdAt.toISOString(),
@@ -349,7 +388,7 @@ export class ProductsService {
   private record(
     tx: Tx,
     tenant: TenantContext,
-    userId: number,
+    userId: number | null,
     productId: number,
     action: 'CREATE' | 'UPDATE' | 'DELETE',
     changes: Record<string, unknown>,
@@ -386,7 +425,7 @@ function productColumns(input: ProductData) {
 }
 
 function summary(input: ProductData) {
-  return { title: input.title, status: input.status, categoryId: input.categoryId, options: input.options.map((o) => o.name), variants: input.variants.length };
+  return { title: input.title, status: input.status, categoryId: input.categoryId, collectionIds: input.collectionIds, options: input.options.map((o) => o.name), variants: input.variants.length };
 }
 
 /** numeric(18,4) llega como "19.9000": se muestra "19.90" (o "20" si es entero). */

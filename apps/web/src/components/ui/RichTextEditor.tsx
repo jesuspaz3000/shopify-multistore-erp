@@ -29,6 +29,11 @@ type Props = {
   /** HTML (lo limpia la API antes de guardarlo). */
   value: string;
   onChange: (html: string) => void;
+  /**
+   * El editor reescribió el HTML recibido a su forma (ej. <li>x</li> -> <li><p>x</p></li>) sin que el usuario
+   * escribiera: es el mismo contenido, no un cambio. Sin esta función se informa como onChange.
+   */
+  onNormalize?: (html: string) => void;
   disabled?: boolean;
   error?: string;
 };
@@ -42,7 +47,7 @@ const BLOCKS: { value: Block; label: string }[] = [
 ];
 
 /** Editor de texto enriquecido (Tiptap) con una barra como la de Shopify. */
-export default function RichTextEditor({ label, value, onChange, disabled, error }: Props) {
+export default function RichTextEditor({ label, value, onChange, onNormalize, disabled, error }: Props) {
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
@@ -56,7 +61,13 @@ export default function RichTextEditor({ label, value, onChange, disabled, error
     editable: !disabled,
     // Next renderiza en el servidor: el editor se crea en el cliente (sin desajuste de hidratación).
     immediatelyRender: false,
-    onUpdate: ({ editor }) => onChange(editor.isEmpty ? '' : editor.getHTML()),
+    // Todo cambio del usuario pasa con el editor enfocado (escribir, pegar, la barra hace focus()).
+    // Sin foco, es el editor ajustando el HTML que se cargó.
+    onUpdate: ({ editor }) => {
+      const html = editor.isEmpty ? '' : editor.getHTML();
+      if (!editor.isFocused && onNormalize) onNormalize(html);
+      else onChange(html);
+    },
   });
 
   // Si el valor cambia desde fuera (descartar cambios, recargar el producto), el editor lo refleja.

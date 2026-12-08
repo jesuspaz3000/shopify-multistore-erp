@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { type ConnectShopifyData, connectShopifySchema, type ShopifyImportResponse, type ShopResponse } from '@erp/contracts';
+import { type ConnectShopifyData, connectShopifySchema, type ShopifyImportResponse, type ShopifyProductPullResponse, type ShopResponse } from '@erp/contracts';
 import { z } from 'zod';
 import { CurrentAuth } from '../../shared/http/current-auth.decorator.js';
 import type { AuthContext, TenantContext } from '../../shared/http/request-context.js';
@@ -54,6 +54,19 @@ export class ShopifyController {
     @Param('shopId', { schema: shopIdSchema }) shopId: number,
   ): Promise<ShopifyImportResponse> {
     return this.importer.importShop(tenant, auth.user.id, shopId);
+  }
+
+  @Post(':shopId/shopify/products/:productId/pull')
+  @HttpCode(200)
+  @RequirePermission('catalog:write')
+  @ApiOperation({ summary: 'Traer un producto desde la tienda: reemplaza sus datos, variantes, imágenes, colecciones y stock (bodegas en espejo)' })
+  pullProduct(
+    @CurrentTenant() tenant: TenantContext,
+    @CurrentAuth() auth: AuthContext,
+    @Param('shopId', { schema: shopIdSchema }) shopId: number,
+    @Param('productId', { schema: shopIdSchema }) productId: number,
+  ): Promise<ShopifyProductPullResponse> {
+    return this.importer.pullProduct(tenant, auth.user.id, shopId, productId);
   }
 
   @Delete(':shopId/shopify')

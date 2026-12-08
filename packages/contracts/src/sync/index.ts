@@ -10,7 +10,12 @@ export const MAX_IMPORT_WARNINGS = 50;
 export type ShopifyImportResponse = {
   locations: { total: number; created: number; linked: number };
   products: { total: number; created: number; updated: number; unchanged: number; failed: number };
+  /** Colecciones (manuales y automáticas) con los productos de cada una. */
+  collections: { total: number; created: number; updated: number };
   /** Niveles de stock (variante + bodega) que cambiaron para igualar a Shopify. */
   stock: { adjusted: number };
   warnings: ShopifyImportWarning[];
 };
+
+/** "Traer de Shopify" de un producto: stock igualado (bodegas en espejo) y avisos de datos omitidos. */
+export type ShopifyProductPullResponse = { stock: { adjusted: number }; warnings: ShopifyImportWarning[] };

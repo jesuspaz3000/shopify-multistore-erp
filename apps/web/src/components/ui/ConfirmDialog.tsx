@@ -15,6 +15,8 @@ type Props<T> = {
   title: (item: T) => string;
   description: (item: T) => React.ReactNode;
   confirmLabel?: string;
+  /** Color del botón de confirmar (rojo por defecto: acciones destructivas). */
+  confirmColor?: 'error' | 'primary' | 'warning';
   busy?: boolean;
   error?: string | null;
   onConfirm: (item: T) => void;
@@ -30,6 +32,7 @@ export default function ConfirmDialog<T>({
   title,
   description,
   confirmLabel = 'Eliminar',
+  confirmColor = 'error',
   busy = false,
   error,
   onConfirm,
@@ -62,7 +65,7 @@ export default function ConfirmDialog<T>({
             <Button onClick={onCancel} disabled={busy} color="inherit">
               Cancelar
             </Button>
-            <Button onClick={() => onConfirm(shown)} color="error" variant="contained" loading={busy}>
+            <Button onClick={() => onConfirm(shown)} color={confirmColor} variant="contained" loading={busy}>
               {confirmLabel}
             </Button>
           </DialogActions>

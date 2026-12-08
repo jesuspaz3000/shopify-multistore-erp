@@ -39,6 +39,10 @@ export const envSchema = z.object({
     .string()
     .regex(/^\d{4}-(01|04|07|10)$/, 'Formato AAAA-MM (ej. 2026-10)')
     .default('2026-10'),
+  // Cada cuánto se envían a Shopify los cambios de stock pendientes (ms). 0 = no se envían solos.
+  SHOPIFY_STOCK_PUSH_INTERVAL_MS: z.coerce.number().int().min(0).max(600_000).default(3000),
+  // Cada cuánto se buscan cambios hechos en Shopify (productos, colecciones y stock) por tienda (ms). 0 = no se buscan.
+  SHOPIFY_POLL_INTERVAL_MS: z.coerce.number().int().min(0).max(86_400_000).default(120_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

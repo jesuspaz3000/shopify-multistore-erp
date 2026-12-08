@@ -120,6 +120,34 @@
       "when": 1795811680951,
       "tag": "0016_taxonomy_search",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796678430735,
+      "tag": "0017_shopify_stock_pushes",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796685231603,
+      "tag": "0018_shopify_product_pushes",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796689395296,
+      "tag": "0019_collections",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796739576204,
+      "tag": "0020_shopify_sync_states",
+      "breakpoints": true
     }
   ]
 }

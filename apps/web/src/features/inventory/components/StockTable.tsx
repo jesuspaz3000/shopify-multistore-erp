@@ -85,7 +85,8 @@ export default function StockTable({ tenant, shopPath, page, searchQuery, locati
       setSaved({ forPage: page, levels: Object.fromEntries(result.levels.map((l) => [l.inventoryItemId, l])) });
       setEdits({});
       setNote('');
-      setToast(`${pending.length} cambio${pending.length === 1 ? '' : 's'} guardado${pending.length === 1 ? '' : 's'}`);
+      // Si la bodega abastece tiendas de Shopify, el cambio se envía solo en unos segundos (ver Movimientos).
+      setToast(`${pending.length} cambio${pending.length === 1 ? '' : 's'} guardado${pending.length === 1 ? '' : 's'}. Si la bodega abastece una tienda de Shopify, se enviará en unos segundos (ver Movimientos).`);
       router.refresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'No se pudo guardar el ajuste');

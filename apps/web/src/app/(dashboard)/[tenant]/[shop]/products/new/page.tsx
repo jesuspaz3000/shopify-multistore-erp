@@ -3,6 +3,7 @@ import { ProductFormSkeleton } from '@/components/skeletons';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
+import { getCollectionOptions } from '@/features/collections/api/collections.server';
 import { getLocationOptions } from '@/features/locations/api/locations.server';
 import { getProductFacets } from '@/features/products/api/products.server';
 import ProductForm from '@/features/products/components/ProductForm';
@@ -30,7 +31,7 @@ async function NewProduct({ params }: Pick<Props, 'params'>) {
     return <Alert severity="info">Tu rol no permite crear productos.</Alert>;
   }
 
-  const [locations, facets] = await Promise.all([getLocationOptions(tenant), getProductFacets(tenant)]);
+  const [locations, facets, collections] = await Promise.all([getLocationOptions(tenant), getProductFacets(tenant), getCollectionOptions(tenant)]);
 
   return (
     <ProductForm
@@ -40,6 +41,7 @@ async function NewProduct({ params }: Pick<Props, 'params'>) {
       canWrite
       locations={can(membership, 'inventory:read') ? locations : []}
       facets={facets}
+      collections={collections}
     />
   );
 }

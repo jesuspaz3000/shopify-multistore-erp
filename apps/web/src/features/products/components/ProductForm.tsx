@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  type CollectionOption,
   type LocationOptionResponse,
   PRODUCT_STATUSES,
   type ProductFacetsResponse,
@@ -18,13 +19,15 @@ import Grid from '@mui/material/Grid';
 import IconButton from '@mui/material/IconButton';
 import MenuItem from '@mui/material/MenuItem';
 import Paper from '@mui/material/Paper';
+import Slide from '@mui/material/Slide';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { useRouter } from 'next/navigation';
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import RichTextEditor from '@/components/ui/RichTextEditor';
+import { DRAWER_WIDTH } from '@/components/layout/layout-sizes';
 import Link from '@/components/ui/Link';
 import { ApiError } from '@/lib/http';
 import { useUiStore } from '@/stores/UiStoreProvider';
@@ -35,8 +38,10 @@ import type { VariantFields } from '../variants/variant-ops';
 import VariantsSection from '../variants/VariantsSection';
 import { errorsOf, initialState, mapErrors, type ProductFormState, toInput } from './product-form-state';
 import CategoryPicker from './CategoryPicker';
+import CollectionsField from './CollectionsField';
 import MediaSection from './MediaSection';
 import SeoSection from './SeoSection';
+import ShopifySyncStatus from './ShopifySyncStatus';
 
 type Props = {
   /** Base de las rutas de producto: /{tenant}/{shop}/products */
@@ -50,9 +55,14 @@ type Props = {
   locations: LocationOptionResponse[];
   /** Valores ya usados en el catálogo (sugerencias de tipo, proveedor y etiquetas). */
   facets: ProductFacetsResponse;
+  /** Colecciones de la empresa (para elegir las del producto). */
+  collections: CollectionOption[];
 };
 
 const CHECK_FIELDS = 'Revisa los campos marcados';
+
+/** Lo que se guardaría: dos estados con el mismo snapshot no tienen cambios (los uid internos no cuentan). */
+const snapshot = (state: ProductFormState) => JSON.stringify(toInput(state));
 const STALE_PREFIX = 'Otra persona';
 
 function Section({ title, children }: { title?: string; children: ReactNode }) {
@@ -69,7 +79,7 @@ function Section({ title, children }: { title?: string; children: ReactNode }) {
 }
 
 /** Página de producto al estilo de Shopify: contenido a la izquierda, estado y organización a la derecha. */
-export default function ProductForm({ basePath, tenant, product, currency, canWrite, locations, facets }: Props) {
+export default function ProductForm({ basePath, tenant, product, currency, canWrite, locations, facets, collections }: Props) {
   const router = useRouter();
   const [state, setState] = useState<ProductFormState>(() => initialState(product));
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -81,6 +91,17 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const initialRef = useRef(product);
+  // Lo último guardado (o el formulario vacío al crear): Guardar solo se activa si hay cambios.
+  const [baseline, setBaseline] = useState(() => snapshot(initialState(product)));
+  const dirty = snapshot(state) !== baseline;
+
+  // Como en Shopify: salir de la página (recargar, cerrar) con cambios sin guardar pide confirmación.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
   const notify = useUiStore((s) => s.notify);
   const disabled = !canWrite;
 
@@ -129,10 +150,11 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
       if (product) {
         const saved = await updateProduct(tenant, product.id, input);
         setState(initialState(saved)); // las variantes nuevas ya tienen id
+        setBaseline(snapshot(initialState(saved)));
         setHeading(saved.title);
         setSavedHandle(saved.handle);
         initialRef.current = saved;
-        notify('Producto guardado');
+        notify(saved.shopify.length > 0 ? 'Producto guardado. Los cambios se envían a Shopify en unos segundos.' : 'Producto guardado');
         router.refresh();
       } else {
         const saved = await createProduct(tenant, input);
@@ -149,6 +171,15 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
       }
     }
     setSaving(false);
+  };
+
+  /** Vuelve a lo último guardado. */
+  const discard = () => {
+    // Con la descripción tal como la dejó el editor (la del punto de partida).
+    const { description } = JSON.parse(baseline) as { description: string };
+    setState({ ...initialState(initialRef.current), description });
+    setErrors({});
+    setFormError(null);
   };
 
   const remove = async () => {
@@ -177,27 +208,89 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
 
   return (
     <Box component="form" onSubmit={save} noValidate sx={{ maxWidth: 1100, mx: 'auto' }}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 3 }}>
+      {/*
+        Aviso de cambios sin guardar (como en Shopify): píldora fija (respecto a la ventana, no ocupa espacio).
+        En escritorio va dentro de la barra superior, centrada en sus 64 px; en pantallas chicas la barra ya
+        está llena (menú y tienda), así que va justo debajo.
+      */}
+      <Box
+        sx={(t) => ({
+          position: 'fixed',
+          top: { xs: 64, sm: 72, md: 12 },
+          left: { xs: 0, md: DRAWER_WIDTH },
+          right: 0,
+          zIndex: t.zIndex.appBar + 1,
+          display: 'flex',
+          justifyContent: 'center',
+          px: 2,
+          pointerEvents: 'none', // solo la píldora recibe clics, no la franja vacía a sus lados
+        })}
+      >
+        <Slide in={canWrite && dirty} direction="down" mountOnEnter unmountOnExit>
+          <Paper
+            elevation={8}
+            role="region"
+            aria-label="Cambios sin guardar"
+            // Colores opacos e invertidos respecto al tema.
+            sx={(t) => ({
+              pointerEvents: 'auto',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 0.75,
+              py: 0.5,
+              pl: 2,
+              pr: 0.5,
+              borderRadius: 999,
+              bgcolor: 'grey.900',
+              color: 'common.white',
+              '& .MuiButton-root': { borderRadius: 999, textTransform: 'none', fontWeight: 600, px: 1.75, boxShadow: 'none' },
+              ...t.applyStyles('dark', { bgcolor: 'grey.100', color: 'grey.900' }),
+            })}
+          >
+            <Typography variant="body2" sx={{ fontWeight: 500, mr: 0.75, whiteSpace: 'nowrap' }}>
+              {product ? 'Cambios sin guardar' : 'Producto sin guardar'}
+            </Typography>
+            <Button
+              size="small"
+              onClick={product ? discard : () => router.push(basePath)}
+              disabled={saving}
+              sx={(t) => ({
+                bgcolor: 'grey.800',
+                color: 'common.white',
+                '&:hover': { bgcolor: 'grey.700' },
+                ...t.applyStyles('dark', { bgcolor: 'grey.300', color: 'grey.900', '&:hover': { bgcolor: 'grey.400' } }),
+              })}
+            >
+              Descartar
+            </Button>
+            <Button
+              size="small"
+              type="submit"
+              variant="contained"
+              loading={saving}
+              sx={(t) => ({
+                bgcolor: 'common.white',
+                color: 'grey.900',
+                '&:hover': { bgcolor: 'grey.200', boxShadow: 'none' },
+                ...t.applyStyles('dark', { bgcolor: 'grey.900', color: 'common.white', '&:hover': { bgcolor: 'grey.800' } }),
+              })}
+            >
+              Guardar
+            </Button>
+          </Paper>
+        </Slide>
+      </Box>
+
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 2 }}>
         <IconButton component={Link} href={basePath} aria-label="Volver a productos">
           <ArrowBackIcon />
         </IconButton>
-        <Typography variant="h5" component="h1" sx={{ fontWeight: 600, flex: 1, minWidth: 0 }} noWrap>
+        <Typography variant="h5" component="h1" sx={{ fontWeight: 600, minWidth: 0 }} noWrap>
           {heading}
         </Typography>
-        {status && <Chip size="small" variant="outlined" label={status.label} color={status.color} />}
-        {canWrite && (
-          <Stack direction="row" spacing={1}>
-            {product && (
-              <Button color="error" onClick={() => setConfirmDelete(true)} disabled={saving}>
-                Eliminar
-              </Button>
-            )}
-            <Button type="submit" variant="contained" loading={saving}>
-              Guardar
-            </Button>
-          </Stack>
-        )}
+        {status && <Chip size="small" label={status.label} color={status.color} sx={{ flexShrink: 0 }} />}
       </Stack>
+      {product && <ShopifySyncStatus tenant={tenant} productId={product.id} shops={product.shopify} canWrite={canWrite} />}
 
       {!canWrite && (
         <Alert severity="info" sx={{ mb: 2 }}>
@@ -240,6 +333,11 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
                   label="Descripción"
                   value={state.description}
                   onChange={(description) => set({ description }, ['description'])}
+                  // Misma descripción en la forma del editor: se toma como punto de partida (no es un cambio).
+                  onNormalize={(description) => {
+                    setState((prev) => ({ ...prev, description }));
+                    setBaseline((prev) => JSON.stringify({ ...(JSON.parse(prev) as object), description }));
+                  }}
                   error={errors.description}
                   disabled={disabled}
                 />
@@ -363,6 +461,14 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
                   onInputChange={(_, value) => set({ vendor: value }, ['vendor'])}
                   renderInput={(params) => <TextField {...params} label="Proveedor" error={!!errors.vendor} helperText={errors.vendor} />}
                 />
+                <CollectionsField
+                  tenant={tenant}
+                  options={collections}
+                  value={state.collections}
+                  onChange={(value) => set({ collections: value }, ['collectionIds'])}
+                  disabled={disabled}
+                  error={errors.collectionIds}
+                />
                 <Autocomplete
                   multiple
                   freeSolo
@@ -386,6 +492,22 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
           </Stack>
         </Grid>
       </Grid>
+
+      {/* Pie (como en Shopify): eliminar a la izquierda, guardar a la derecha (solo con cambios). */}
+      {canWrite && (
+        <Stack direction="row" sx={{ justifyContent: 'space-between', alignItems: 'center', mt: 3, pt: 3, borderTop: 1, borderColor: 'divider' }}>
+          {product ? (
+            <Button color="error" variant="outlined" onClick={() => setConfirmDelete(true)} disabled={saving}>
+              Eliminar producto
+            </Button>
+          ) : (
+            <span />
+          )}
+          <Button type="submit" variant="contained" disabled={!dirty} loading={saving}>
+            Guardar
+          </Button>
+        </Stack>
+      )}
 
       <ConfirmDialog
         item={confirmDelete ? (product ?? null) : null}

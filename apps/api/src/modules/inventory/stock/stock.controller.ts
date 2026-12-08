@@ -11,6 +11,7 @@ import {
   inventoryQuerySchema,
   type InventoryRow,
   type Paginated,
+  type RetryShopifyPushesResponse,
 } from '@erp/contracts';
 import { CurrentAuth } from '../../../shared/http/current-auth.decorator.js';
 import type { AuthContext, TenantContext } from '../../../shared/http/request-context.js';
@@ -45,6 +46,14 @@ export class StockController {
     @Body({ schema: adjustInventorySchema }) body: AdjustInventoryData,
   ): Promise<AdjustInventoryResponse> {
     return this.stock.adjust(tenant, auth.user.id, body);
+  }
+
+  @Post('shopify-pushes/retry')
+  @HttpCode(200)
+  @RequirePermission('inventory:write')
+  @ApiOperation({ summary: 'Reintentar los envíos de stock a Shopify que fallaron' })
+  retryShopifyPushes(@CurrentTenant() tenant: TenantContext): Promise<RetryShopifyPushesResponse> {
+    return this.stock.retryShopifyPushes(tenant);
   }
 
   @Get('adjustments')

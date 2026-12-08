@@ -135,6 +135,36 @@ export default function ShopsManager({ tenant, page, searchQuery, canManage }: P
       },
     },
     {
+      key: 'sync',
+      header: (
+        <Tooltip title="El ERP revisa cada pocos minutos los cambios hechos en Shopify (productos, colecciones y stock) y los trae">
+          <span>Sincronización</span>
+        </Tooltip>
+      ),
+      nowrap: true,
+      render: (shop) => {
+        if (shop.status !== 'installed') return '—';
+        const sync = shop.shopify?.lastSync;
+        if (!sync) return <Typography variant="body2" sx={{ color: 'text.secondary' }}>Pendiente</Typography>;
+        const r = sync.result;
+        const detail = sync.error
+          ? `No se pudo revisar: ${sync.error}`
+          : r && r.products + r.collections + r.stock + r.failed > 0
+            ? [r.products && `${r.products} producto(s)`, r.collections && `${r.collections} colección(es)`, r.stock && `${r.stock} nivel(es) de stock`, r.failed && `${r.failed} con error`]
+                .filter(Boolean)
+                .join(' · ') + ' traídos de Shopify'
+            : 'Sin cambios en Shopify';
+        return (
+          <Tooltip title={`${detail} (${new Date(sync.at).toLocaleString('es')})`}>
+            <Typography variant="body2" sx={{ color: sync.error ? 'error.main' : 'text.secondary' }}>
+              {sync.error ? 'Error · ' : ''}
+              {relativeTime(sync.at)}
+            </Typography>
+          </Tooltip>
+        );
+      },
+    },
+    {
       key: 'actions',
       header: 'Acciones',
       align: 'right',
@@ -291,4 +321,13 @@ export default function ShopsManager({ tenant, page, searchQuery, canManage }: P
       />
     </Stack>
   );
+}
+
+const rtf = new Intl.RelativeTimeFormat('es', { numeric: 'auto' });
+/** "hace 2 minutos", "hace 1 hora"... */
+function relativeTime(iso: string): string {
+  const minutes = Math.round((new Date(iso).getTime() - Date.now()) / 60_000);
+  if (Math.abs(minutes) < 60) return rtf.format(minutes, 'minute');
+  const hours = Math.round(minutes / 60);
+  return Math.abs(hours) < 24 ? rtf.format(hours, 'hour') : rtf.format(Math.round(hours / 24), 'day');
 }

@@ -4,6 +4,9 @@ import { StorageModule } from '../../shared/storage/storage.module.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { IdentityModule } from '../identity/identity.module.js';
 import { InventoryModule } from '../inventory/inventory.module.js';
+import { CollectionsController } from './collections/collections.controller.js';
+import { CollectionsRepository } from './collections/collections.repository.js';
+import { CollectionsService } from './collections/collections.service.js';
 import { MediaController } from './media/media.controller.js';
 import { MediaRepository } from './media/media.repository.js';
 import { MediaService } from './media/media.service.js';
@@ -16,11 +19,11 @@ import { TaxonomyRepository } from './taxonomy/taxonomy.repository.js';
 import { TaxonomyService } from './taxonomy/taxonomy.service.js';
 
 // Catálogo maestro: productos, opciones, variantes (cada una con su ítem de inventario) e imágenes.
-// Categorías: taxonomía estándar de Shopify. Pendiente: colecciones, bundles, publicación por tienda.
+// Categorías: taxonomía estándar de Shopify. Colecciones: manuales (se eligen en el producto) y automáticas (de Shopify). Pendiente: bundles, publicación por tienda.
 @Module({
   imports: [DatabaseModule, AuditModule, IdentityModule, InventoryModule, StorageModule],
-  controllers: [ProductsController, MediaController, TaxonomyController],
-  providers: [ProductsRepository, ProductsService, TenantCurrencyReader, MediaRepository, MediaService, TaxonomyRepository, TaxonomyService],
-  exports: [ProductsService, MediaService, TaxonomyService, TaxonomyRepository],
+  controllers: [ProductsController, CollectionsController, MediaController, TaxonomyController],
+  providers: [ProductsRepository, ProductsService, TenantCurrencyReader, MediaRepository, MediaService, TaxonomyRepository, TaxonomyService, CollectionsRepository, CollectionsService],
+  exports: [CollectionsService, ProductsService, MediaService, TaxonomyService, TaxonomyRepository],
 })
 export class CatalogModule {}

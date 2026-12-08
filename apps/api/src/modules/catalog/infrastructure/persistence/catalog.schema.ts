@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, integer, numeric, pgTable, primaryKey, text, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, jsonb, numeric, pgTable, primaryKey, text, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
 import { fk, id, timestamps, tsz } from '../../../../shared/database/columns.js';
 import { tenants } from '../../../identity/identity.schema.js';
 import { inventoryItems } from '../../../inventory/infrastructure/persistence/inventory.schema.js';
@@ -190,4 +190,48 @@ export const variantOptionValues = pgTable(
       .references(() => productOptionValues.id, { onDelete: 'cascade' }),
   },
   (t) => [primaryKey({ columns: [t.variantId, t.optionValueId] })],
+);
+
+/** Manual: se eligen los productos. Automática (smart): Shopify agrega los productos que cumplen sus reglas. */
+export const COLLECTION_TYPES = ['MANUAL', 'SMART'] as const;
+export type CollectionType = (typeof COLLECTION_TYPES)[number];
+export type CollectionRuleSet = { appliedDisjunctively: boolean; rules: { column: string; relation: string; condition: string }[] };
+
+/** Colección MAESTRA de la empresa (cada tienda tiene su copia en Shopify, vinculada en shopify_resource_links). */
+export const collections = pgTable(
+  'collections',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    title: varchar({ length: 255 }).notNull(),
+    handle: varchar({ length: 255 }).notNull(),
+    descriptionHtml: text(),
+    type: varchar({ length: 10 }).notNull().default('MANUAL').$type<CollectionType>(),
+    ruleSet: jsonb().$type<CollectionRuleSet>(), // solo automáticas (tal como están en Shopify)
+    deletedAt: tsz(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('collections_tenant_handle_uq').on(t.tenantId, t.handle).where(sql`${t.deletedAt} is null`),
+    index('collections_tenant_title_idx').on(t.tenantId, t.title),
+  ],
+);
+
+/** Productos de cada colección (en las automáticas, los que Shopify incluyó en la última importación). */
+export const productCollections = pgTable(
+  'product_collections',
+  {
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    productId: fk()
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    collectionId: fk()
+      .notNull()
+      .references(() => collections.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.productId, t.collectionId] }), index('product_collections_collection_idx').on(t.collectionId)],
 );

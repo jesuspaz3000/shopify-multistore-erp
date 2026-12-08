@@ -113,4 +113,14 @@ export type AdjustmentResponse = {
   note: string | null;
   source: 'ERP' | 'SHOPIFY';
   userName: string | null;
+  /**
+   * Envío del movimiento a Shopify (si la bodega abastece alguna tienda): pending = en cola,
+   * done = aplicado, error = falló (se puede reintentar), skipped = no aplica. null = no se envía.
+   */
+  shopify: { status: ShopifyPushStatus; message: string | null } | null;
 };
+
+export const SHOPIFY_PUSH_STATUSES = ['pending', 'done', 'error', 'skipped'] as const;
+export type ShopifyPushStatus = (typeof SHOPIFY_PUSH_STATUSES)[number];
+
+export type RetryShopifyPushesResponse = { retried: number };

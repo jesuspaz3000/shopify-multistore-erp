@@ -22,9 +22,9 @@ export const LOCATIONS_QUERY = /* GraphQL */ `
 
 /** Stock disponible de todos los ítems de una ubicación (paginado). */
 export const LOCATION_LEVELS_QUERY = /* GraphQL */ `
-  query ImportLevels($id: ID!, $after: String) {
+  query ImportLevels($id: ID!, $after: String, $query: String) {
     location(id: $id) {
-      inventoryLevels(first: 250, after: $after) {
+      inventoryLevels(first: 250, after: $after, query: $query) {
         pageInfo { hasNextPage endCursor }
         nodes {
           item { id }
@@ -35,10 +35,13 @@ export const LOCATION_LEVELS_QUERY = /* GraphQL */ `
   }
 `;
 
+/** Filtro de búsqueda de Shopify: modificados después de `since` (sincronización periódica). */
+export const updatedSince = (since: Date) => `updated_at:>'${since.toISOString()}'`;
+
 /** Lista liviana: decide qué productos cambiaron desde la última importación. */
 export const PRODUCT_IDS_QUERY = /* GraphQL */ `
-  query ImportProductIds($after: String) {
-    products(first: 100, after: $after, sortKey: ID) {
+  query ImportProductIds($after: String, $query: String) {
+    products(first: 100, after: $after, sortKey: ID, query: $query) {
       pageInfo { hasNextPage endCursor }
       nodes { id title updatedAt category { id } }
     }
@@ -119,4 +122,70 @@ export type ShopifyLocationNode = {
     zip: string | null;
     phone: string | null;
   };
+};
+
+/** Colecciones de la tienda (manuales y automáticas: ruleSet != null). */
+export const COLLECTIONS_QUERY = /* GraphQL */ `
+  query ImportCollections($after: String, $query: String) {
+    collections(first: 100, after: $after, query: $query) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id
+        title
+        handle
+        descriptionHtml
+        ruleSet { appliedDisjunctively rules { column relation condition } }
+      }
+    }
+  }
+`;
+
+/** Productos de una colección (paginado). */
+export const COLLECTION_PRODUCTS_QUERY = /* GraphQL */ `
+  query ImportCollectionProducts($id: ID!, $after: String) {
+    collection(id: $id) {
+      products(first: 250, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id }
+      }
+    }
+  }
+`;
+
+export type ShopifyCollectionNode = {
+  id: string;
+  title: string;
+  handle: string;
+  descriptionHtml: string;
+  ruleSet: { appliedDisjunctively: boolean; rules: { column: string; relation: string; condition: string }[] } | null;
+};
+
+/** De un producto: sus colecciones y el stock de cada variante por ubicación ("Traer de Shopify"). */
+export const PRODUCT_EXTRAS_QUERY = /* GraphQL */ `
+  query ImportProductExtras($id: ID!, $after: String) {
+    product(id: $id) {
+      collections(first: 250) { nodes { id } }
+      variants(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          inventoryItem {
+            id
+            inventoryLevels(first: 50) {
+              nodes { location { id } quantities(names: ["available"]) { name quantity } }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+export type ProductExtrasPayload = {
+  product: {
+    collections: { nodes: { id: string }[] };
+    variants: {
+      pageInfo: PageInfo;
+      nodes: { inventoryItem: { id: string; inventoryLevels: { nodes: { location: { id: string }; quantities: { name: string; quantity: number }[] }[] } } }[];
+    };
+  } | null;
 };

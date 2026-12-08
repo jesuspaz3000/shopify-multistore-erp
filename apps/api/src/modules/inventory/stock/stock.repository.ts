@@ -1,10 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { type AdjustmentsQuery, type InventoryQuery, likePattern } from '@erp/contracts';
-import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql, sum } from 'drizzle-orm';
+import { type AdjustmentsQuery, type InventoryQuery, likePattern, type ShopifyPushStatus, type StockSyncMode } from '@erp/contracts';
+import { and, asc, count, desc, eq, ilike, inArray, isNotNull, isNull, or, sql, sum } from 'drizzle-orm';
 import { DB, type Database, type Tx } from '../../../shared/database/database.module.js';
 import { products, productVariants } from '../../catalog/infrastructure/persistence/catalog.schema.js';
 import { users } from '../../identity/identity.schema.js';
-import { inventoryAdjustments, inventoryItems, inventoryLevels, locations } from '../infrastructure/persistence/inventory.schema.js';
+import { shops } from '../../shops/shops.schema.js';
+import { shopifyResourceLinks, shopifyStockPushes } from '../../sync/infrastructure/persistence/sync.schema.js';
+import { inventoryAdjustments, inventoryItems, inventoryLevels, locations, shopLocations } from '../infrastructure/persistence/inventory.schema.js';
+import { publishedDelta, shopifyReason } from './stock-rules.js';
 
 type Executor = Database | Tx;
 export type LevelRow = typeof inventoryLevels.$inferSelect;
@@ -157,8 +160,111 @@ export class StockRepository {
     return row;
   }
 
+  /**
+   * Registra movimientos en el kardex. Los del ERP sobre el disponible dejan además, en la MISMA
+   * transacción, su envío a cada tienda Shopify que abastece la bodega (outbox): si la API se cae
+   * antes de enviarlo, el envío sigue pendiente y no se pierde.
+   */
   async insertAdjustments(rows: (typeof inventoryAdjustments.$inferInsert)[], tx: Tx): Promise<void> {
-    if (rows.length > 0) await tx.insert(inventoryAdjustments).values(rows);
+    if (rows.length === 0) return;
+    const inserted = await tx.insert(inventoryAdjustments).values(rows).returning();
+    await this.enqueueShopifyPushes(
+      inserted.filter((a) => a.source === 'ERP' && a.quantityName === 'available' && a.delta !== 0),
+      tx,
+    );
+  }
+
+  /**
+   * Estado del envío a Shopify de cada movimiento. Con varias tiendas manda el peor:
+   * error > pendiente > aplicado > no aplica.
+   */
+  async shopifyPushStatus(tenantId: number, adjustmentIds: number[], tx: Executor = this.db) {
+    const result = new Map<number, { status: ShopifyPushStatus; message: string | null }>();
+    if (adjustmentIds.length === 0) return result;
+    const rows = await tx
+      .select({ adjustmentId: shopifyStockPushes.adjustmentId, status: shopifyStockPushes.status, lastError: shopifyStockPushes.lastError })
+      .from(shopifyStockPushes)
+      .where(and(eq(shopifyStockPushes.tenantId, tenantId), inArray(shopifyStockPushes.adjustmentId, adjustmentIds)));
+    const rank: Record<ShopifyPushStatus, number> = { error: 3, pending: 2, done: 1, skipped: 0 };
+    for (const row of rows) {
+      const status: ShopifyPushStatus = row.status === 'processing' ? 'pending' : row.status;
+      const current = result.get(row.adjustmentId);
+      if (!current || rank[status] > rank[current.status]) {
+        result.set(row.adjustmentId, { status, message: status === 'done' ? null : row.lastError });
+      }
+    }
+    return result;
+  }
+
+  /** Envíos en error -> de nuevo en la cola, con los reintentos reiniciados. Devuelve cuántos. */
+  async retryFailedPushes(tenantId: number, tx: Executor = this.db): Promise<number> {
+    const rows = await tx
+      .update(shopifyStockPushes)
+      .set({ status: 'pending', attempts: 0, nextAttemptAt: new Date(), lastError: null })
+      .where(and(eq(shopifyStockPushes.tenantId, tenantId), eq(shopifyStockPushes.status, 'error')))
+      .returning({ id: shopifyStockPushes.id });
+    return rows.length;
+  }
+
+  /**
+   * Un envío por (movimiento, tienda) cuando: la bodega está vinculada a una ubicación de esa tienda
+   * conectada, con una regla que publica (no MANUAL/NONE), la variante ya existe en esa tienda y la
+   * regla cambia lo publicado (ej. con 50 % pasar de 10 a 11 no cambia nada).
+   */
+  private async enqueueShopifyPushes(adjustments: (typeof inventoryAdjustments.$inferSelect)[], tx: Tx): Promise<void> {
+    if (adjustments.length === 0) return;
+    const tenantId = adjustments[0].tenantId;
+    const targets = await tx
+      .select({
+        shopId: shopLocations.shopId,
+        locationId: shopLocations.locationId,
+        mode: shopLocations.stockSyncMode,
+        percentage: shopLocations.stockPercentage,
+        buffer: shopLocations.stockBuffer,
+      })
+      .from(shopLocations)
+      .innerJoin(shops, eq(shops.id, shopLocations.shopId))
+      .where(
+        and(
+          eq(shopLocations.tenantId, tenantId),
+          inArray(shopLocations.locationId, [...new Set(adjustments.map((a) => a.locationId))]),
+          isNotNull(shopLocations.shopifyGid),
+          eq(shopLocations.isActive, true),
+          eq(shops.status, 'installed'),
+        ),
+      );
+    if (targets.length === 0) return;
+    const linked = await tx
+      .select({ shopId: shopifyResourceLinks.shopId, itemId: shopifyResourceLinks.erpId })
+      .from(shopifyResourceLinks)
+      .where(
+        and(
+          eq(shopifyResourceLinks.tenantId, tenantId),
+          eq(shopifyResourceLinks.resourceType, 'INVENTORY_ITEM'),
+          inArray(shopifyResourceLinks.erpId, [...new Set(adjustments.map((a) => a.inventoryItemId))]),
+          isNull(shopifyResourceLinks.unlinkedAt),
+        ),
+      );
+    const inShop = new Set(linked.map((l) => `${l.shopId}:${l.itemId}`));
+
+    const pushes: (typeof shopifyStockPushes.$inferInsert)[] = [];
+    for (const a of adjustments) {
+      const after = a.quantityAfter ?? 0;
+      for (const t of targets.filter((x) => x.locationId === a.locationId && inShop.has(`${x.shopId}:${a.inventoryItemId}`))) {
+        const delta = publishedDelta({ mode: t.mode as StockSyncMode, percentage: t.percentage, buffer: t.buffer }, after - a.delta, after);
+        if (!delta) continue;
+        pushes.push({
+          tenantId,
+          shopId: t.shopId,
+          adjustmentId: a.id,
+          inventoryItemId: a.inventoryItemId,
+          locationId: a.locationId,
+          delta,
+          reason: shopifyReason(a.reason),
+        });
+      }
+    }
+    if (pushes.length > 0) await tx.insert(shopifyStockPushes).values(pushes).onConflictDoNothing();
   }
 
   /** Kardex paginado (más reciente primero), con nombres de producto, bodega y usuario. */

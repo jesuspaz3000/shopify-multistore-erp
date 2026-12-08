@@ -1,7 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { likePattern, type PaginationQuery } from '@erp/contracts';
+import { likePattern, type PaginationQuery, type ShopifyLastSync } from '@erp/contracts';
 import { and, asc, count, eq, ilike, inArray, like, or } from 'drizzle-orm';
 import { DB, type Database, type Tx } from '../../shared/database/database.module.js';
+import { shopifySyncStates } from '../sync/infrastructure/persistence/sync.schema.js';
 import { shops } from './shops.schema.js';
 
 type Executor = Database | Tx;
@@ -96,5 +97,17 @@ export class ShopsRepository {
 
   async delete(tenantId: number, shopId: number, tx: Executor = this.db): Promise<void> {
     await tx.delete(shops).where(and(eq(shops.tenantId, tenantId), eq(shops.id, shopId)));
+  }
+
+  /** Última revisión automática de cada tienda (sync: Shopify -> ERP). */
+  async lastSyncs(shopIds: number[], tx: Executor = this.db): Promise<Map<number, ShopifyLastSync>> {
+    if (shopIds.length === 0) return new Map();
+    const rows = await tx
+      .select({ shopId: shopifySyncStates.shopId, at: shopifySyncStates.lastRunAt, result: shopifySyncStates.lastResult, error: shopifySyncStates.lastError })
+      .from(shopifySyncStates)
+      .where(inArray(shopifySyncStates.shopId, shopIds));
+    return new Map(
+      rows.flatMap((r) => (r.at ? [[r.shopId, { at: r.at.toISOString(), result: r.error ? null : (r.result ?? null), error: r.error }] as const] : [])),
+    );
   }
 }

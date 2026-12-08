@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { paginationQuerySchema } from '../common/index.js';
+import type { ShopifyPushStatus } from '../inventory/index.js';
 
 // ---------- Catálogos ----------
 
@@ -204,6 +205,12 @@ export const productInputSchema = z
       .max(250)
       .default([])
       .transform((list) => [...new Map(list.map((t) => [t.toLowerCase(), t])).values()]),
+    /** Colecciones MANUALES del producto. Sin enviar = no se tocan (las automáticas las decide Shopify). */
+    collectionIds: z
+      .array(z.number().int().positive())
+      .max(250, 'Máximo 250 colecciones')
+      .optional()
+      .transform((ids) => (ids ? [...new Set(ids)] : undefined)),
     options: z
       .array(productOptionInputSchema)
       .max(MAX_PRODUCT_OPTIONS, `Máximo ${MAX_PRODUCT_OPTIONS} opciones`)
@@ -340,6 +347,25 @@ export type VariantResponse = {
   levels: { locationId: number; available: number }[];
 };
 
+// ---------- Colecciones ----------
+
+/** Manual: se eligen los productos. Automática: Shopify incluye los que cumplen sus reglas. */
+export const COLLECTION_TYPES = ['MANUAL', 'SMART'] as const;
+export type CollectionType = (typeof COLLECTION_TYPES)[number];
+export type CollectionOption = { id: number; title: string; handle: string; type: CollectionType };
+
+/** Crear una colección manual desde la ficha del producto. */
+export const collectionCreateSchema = z.object({
+  title: z.string().trim().min(1, 'Escribe el nombre de la colección').max(255),
+});
+export type CollectionCreateInput = z.input<typeof collectionCreateSchema>;
+
+/** Sincronización del producto con una tienda: "done" también cuando llegó de Shopify y no se cambió. */
+export type ProductShopifySync = { shopId: number; shopName: string; status: ShopifyPushStatus; message: string | null; pushedAt: string | null };
+
+/** POST .../products/:id/shopify-push: vuelve a poner en cola el envío a sus tiendas. */
+export type RetryProductPushResponse = { queued: number };
+
 export type ProductResponse = {
   id: number;
   title: string;
@@ -357,6 +383,10 @@ export type ProductResponse = {
   /** Imágenes en orden (la primera es la principal). */
   media: MediaResponse[];
   variants: VariantResponse[];
+  /** Colecciones donde está (manuales y automáticas). */
+  collections: CollectionOption[];
+  /** Envío de los cambios a cada tienda Shopify donde está el producto (vacío = no está en ninguna). */
+  shopify: ProductShopifySync[];
   /** Moneda de los precios de lista (moneda de reporte de la empresa). */
   currency: string;
   version: number;

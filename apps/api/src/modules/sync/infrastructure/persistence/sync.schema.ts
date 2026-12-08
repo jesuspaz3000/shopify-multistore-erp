@@ -1,12 +1,115 @@
-import { index, integer, pgTable, text, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
+import { index, integer, jsonb, pgTable, text, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
 import { fk, id, timestamps, tsz } from '../../../../shared/database/columns.js';
 import { tenants } from '../../../identity/identity.schema.js';
 import { shops } from '../../../shops/shops.schema.js';
 
-// Tablas de sincronización multi-tienda. Pendiente: sync_jobs y sync_states (cola y cursores).
+// Tablas de sincronización multi-tienda.
+
+/** Estado de un envío de stock a Shopify. */
+export const STOCK_PUSH_STATUSES = ['pending', 'processing', 'done', 'error', 'skipped'] as const;
+export type StockPushStatus = (typeof STOCK_PUSH_STATUSES)[number];
+
+/**
+ * Cola de envíos de stock ERP -> Shopify (patrón outbox): cada ajuste del ERP deja aquí, en su misma
+ * transacción, un envío por tienda que abastece esa bodega. Se envía como DIFERENCIA (no pisa el total:
+ * no se pierden ventas que Shopify haya hecho mientras tanto) y con una clave de idempotencia propia:
+ * reintentar nunca lo aplica dos veces.
+ */
+export const shopifyStockPushes = pgTable(
+  'shopify_stock_pushes',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    shopId: fk()
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    adjustmentId: fk().notNull(), // inventory_adjustments.id (el movimiento del kardex que lo originó)
+    inventoryItemId: fk().notNull(),
+    locationId: fk().notNull(),
+    delta: integer().notNull(), // diferencia a publicar en Shopify (ya con la regla de la bodega)
+    reason: varchar({ length: 40 }).notNull(), // motivo de Shopify (correction, received, damaged...)
+    status: varchar({ length: 20 }).notNull().default('pending').$type<StockPushStatus>(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: tsz().notNull().defaultNow(),
+    lockedAt: tsz(),
+    lastError: text(),
+    shopifyGroupGid: varchar({ length: 255 }), // InventoryAdjustmentGroup creado en Shopify
+    pushedAt: tsz(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('shopify_stock_pushes_shop_adjustment_uq').on(t.shopId, t.adjustmentId),
+    index('shopify_stock_pushes_due_idx').on(t.status, t.nextAttemptAt),
+    index('shopify_stock_pushes_tenant_adjustment_idx').on(t.tenantId, t.adjustmentId),
+  ],
+);
+
+/**
+ * Cola de envíos de productos ERP -> Shopify: UNA fila por (tienda, producto) que hace de "pendiente".
+ * Cada cambio del producto la vuelve a poner en cola y sube `revision`; el envío lleva el estado ACTUAL
+ * del producto (no el del momento del cambio), así diez guardados seguidos se envían una vez.
+ * Si el producto cambia mientras se envía, `revision` ya no coincide con `claimedRevision` y se envía otra vez.
+ */
+export const shopifyProductPushes = pgTable(
+  'shopify_product_pushes',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    shopId: fk()
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    productId: fk().notNull(),
+    revision: integer().notNull().default(1),
+    claimedRevision: integer(),
+    status: varchar({ length: 20 }).notNull().default('pending').$type<StockPushStatus>(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: tsz().notNull().defaultNow(),
+    lockedAt: tsz(),
+    lastError: text(),
+    pushedAt: tsz(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('shopify_product_pushes_shop_product_uq').on(t.shopId, t.productId),
+    index('shopify_product_pushes_due_idx').on(t.status, t.nextAttemptAt),
+    index('shopify_product_pushes_tenant_product_idx').on(t.tenantId, t.productId),
+  ],
+);
+
+/** Resultado de una revisión de cambios en Shopify (lo que se trajo al ERP). */
+export type ShopifyPollResult = { products: number; collections: number; stock: number; failed: number };
+
+/**
+ * Sincronización periódica Shopify -> ERP (una fila por tienda): `cursorAt` = desde cuándo buscar cambios
+ * (la importación completa o la última revisión que terminó bien). `lockedUntil` evita que dos instancias
+ * de la API revisen la misma tienda a la vez.
+ */
+export const shopifySyncStates = pgTable(
+  'shopify_sync_states',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    shopId: fk()
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    cursorAt: tsz(),
+    lockedUntil: tsz(),
+    lastRunAt: tsz(),
+    lastResult: jsonb().$type<ShopifyPollResult>(),
+    lastError: text(),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex('shopify_sync_states_shop_uq').on(t.shopId)],
+);
 
 /** Recursos de Shopify que se vinculan con una entidad maestra del ERP. */
-export const SHOPIFY_RESOURCE_TYPES = ['PRODUCT', 'PRODUCT_VARIANT', 'INVENTORY_ITEM', 'MEDIA'] as const;
+export const SHOPIFY_RESOURCE_TYPES = ['PRODUCT', 'PRODUCT_VARIANT', 'INVENTORY_ITEM', 'MEDIA', 'COLLECTION'] as const;
 export type ShopifyResourceType = (typeof SHOPIFY_RESOURCE_TYPES)[number];
 
 /**
@@ -24,7 +127,7 @@ export const shopifyResourceLinks = pgTable(
       .notNull()
       .references(() => shops.id, { onDelete: 'cascade' }),
     resourceType: varchar({ length: 30 }).notNull().$type<ShopifyResourceType>(),
-    erpId: fk().notNull(), // FK polimórfica: products.id, product_variants.id, inventory_items.id o media.id
+    erpId: fk().notNull(), // FK polimórfica: products.id, product_variants.id, inventory_items.id, media.id o collections.id
     shopifyGid: varchar({ length: 255 }).notNull(),
     shopifyLegacyId: fk(),
     remoteUrl: varchar({ length: 1000 }),

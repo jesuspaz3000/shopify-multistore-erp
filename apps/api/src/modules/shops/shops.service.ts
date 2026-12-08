@@ -6,6 +6,7 @@ import {
   paginated,
   type PaginationQuery,
   type ShopOptionResponse,
+  type ShopifyLastSync,
   type ShopResponse,
   type ShopStatus,
   type UpdateShopData,
@@ -16,7 +17,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { nextAvailableSlug, slugify } from '../identity/slug.js';
 import { type ShopRow, ShopsRepository } from './shops.repository.js';
 
-export function toShopResponse(row: ShopRow): ShopResponse {
+export function toShopResponse(row: ShopRow, lastSync: ShopifyLastSync | null = null): ShopResponse {
   return {
     id: row.id,
     handle: row.handle,
@@ -36,6 +37,7 @@ export function toShopResponse(row: ShopRow): ShopResponse {
             planName: row.planDisplayName,
             primaryDomain: row.primaryDomain,
             connectedAt: (row.installedAt ?? row.updatedAt).toISOString(),
+            lastSync,
           }
         : null,
     createdAt: row.createdAt.toISOString(),
@@ -51,7 +53,8 @@ export class ShopsService {
 
   async list(tenant: TenantContext, query: PaginationQuery): Promise<Paginated<ShopResponse>> {
     const { items, total } = await this.repo.listPage(tenant.tenantId, tenant.allowedShopIds, query);
-    return paginated(items.map(toShopResponse), total, query);
+    const syncs = await this.repo.lastSyncs(items.map((s) => s.id));
+    return paginated(items.map((row) => toShopResponse(row, syncs.get(row.id) ?? null)), total, query);
   }
 
   options(tenant: TenantContext): Promise<ShopOptionResponse[]> {

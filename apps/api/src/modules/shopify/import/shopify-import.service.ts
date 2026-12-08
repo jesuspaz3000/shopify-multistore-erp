@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
   MAX_IMPORT_WARNINGS,
   MEDIA_MAX_BYTES,
@@ -6,10 +6,12 @@ import {
   productInputSchema,
   type ShopifyImportResponse,
   type ShopifyImportWarning,
+  type ShopifyProductPullResponse,
 } from '@erp/contracts';
 import type { TenantContext } from '../../../shared/http/request-context.js';
 import { AuditService } from '../../audit/audit.service.js';
 import { MediaService } from '../../catalog/media/media.service.js';
+import type { ShopifyPollResult } from '../../sync/infrastructure/persistence/sync.schema.js';
 import { HANDLE_TAKEN, ProductsService } from '../../catalog/products/products.service.js';
 import { TaxonomyService } from '../../catalog/taxonomy/taxonomy.service.js';
 import { nextAvailableSlug, slugify } from '../../identity/slug.js';
@@ -17,12 +19,18 @@ import { StockService } from '../../inventory/stock/stock.service.js';
 import { ShopsService } from '../../shops/shops.service.js';
 import { ShopifyConnectionService } from '../shopify-connection.service.js';
 import {
+  COLLECTION_PRODUCTS_QUERY,
+  COLLECTIONS_QUERY,
   LOCATION_LEVELS_QUERY,
   LOCATIONS_QUERY,
   type PageInfo,
+  PRODUCT_EXTRAS_QUERY,
   PRODUCT_IDS_QUERY,
   PRODUCT_QUERY,
+  type ProductExtrasPayload,
+  type ShopifyCollectionNode,
   type ShopifyLocationNode,
+  updatedSince,
 } from './shopify-import.queries.js';
 import { type LinkInput, ShopifyImportRepository } from './shopify-import.repository.js';
 import { type ShopifyMediaNode, type ShopifyProductNode, type ShopifyVariantNode, toProductInput } from './shopify-product.mapper.js';
@@ -31,6 +39,8 @@ type ProductSummary = { id: string; title: string; updatedAt: string; category: 
 type ProductPayload = { product: (ShopifyProductNode & { variants: { pageInfo: PageInfo; nodes: ShopifyVariantNode[] } }) | null };
 
 const IMAGE_TIMEOUT_MS = 30_000;
+/** Margen al buscar cambios: relojes distintos (Shopify / ERP) no hacen perder nada; reprocesar no duplica. */
+const POLL_OVERLAP_MS = 2 * 60_000;
 const legacyId = (gid: string) => {
   const n = Number(gid.split('/').pop());
   return Number.isSafeInteger(n) ? n : null;
@@ -59,11 +69,12 @@ export class ShopifyImportService {
     private readonly taxonomy: TaxonomyService,
   ) {}
 
-  async importShop(tenant: TenantContext, userId: number, shopId: number): Promise<ShopifyImportResponse> {
+  async importShop(tenant: TenantContext, userId: number | null, shopId: number): Promise<ShopifyImportResponse> {
     const shop = await this.shops.findAccessible(tenant, shopId);
     if (shop.status !== 'installed') throw new ConflictException('La tienda no está conectada a Shopify');
     if (this.running.has(shopId)) throw new ConflictException('Ya se está importando esta tienda: espera a que termine');
     this.running.add(shopId);
+    const startedAt = new Date();
     try {
       const warnings: ShopifyImportWarning[] = [];
       const warn = (product: string | null, message: string) => {
@@ -71,10 +82,12 @@ export class ShopifyImportService {
       };
 
       const { locationIds, ...locations } = await this.importLocations(tenant, userId, shopId);
-      const products = await this.importProducts(tenant, userId, shopId, warn);
+      const { imported: _imported, ...products } = await this.importProducts(tenant, userId, shopId, warn);
+      // Después de los productos: cada colección se llena con los productos ya vinculados.
+      const collections = await this.importCollections(tenant, userId, shopId);
       const adjusted = await this.importStock(tenant, userId, shopId, locationIds);
 
-      const result: ShopifyImportResponse = { locations, products, stock: { adjusted }, warnings };
+      const result: ShopifyImportResponse = { locations, products, collections, stock: { adjusted }, warnings };
       await this.audit.record({
         tenantId: tenant.tenantId,
         shopId,
@@ -83,9 +96,76 @@ export class ShopifyImportService {
         entityType: 'Shop',
         entityId: shopId,
         action: 'SHOPIFY_IMPORT',
-        changes: { locations, products, stock: { adjusted } },
+        changes: { locations, products, collections, stock: { adjusted } },
       });
+      // La sincronización periódica sigue desde aquí (solo lo que cambie después).
+      await this.repo.setCursor(tenant.tenantId, shopId, new Date(startedAt.getTime() - POLL_OVERLAP_MS));
       return result;
+    } finally {
+      this.running.delete(shopId);
+    }
+  }
+
+  /**
+   * "Traer de Shopify" desde la ficha: reemplaza el producto del ERP por el de la tienda (datos, variantes,
+   * imágenes, colecciones y stock de las bodegas en espejo), sin esperar a la sincronización periódica.
+   */
+  async pullProduct(tenant: TenantContext, userId: number, shopId: number, productId: number): Promise<ShopifyProductPullResponse> {
+    const shop = await this.shops.findAccessible(tenant, shopId);
+    if (shop.status !== 'installed') throw new ConflictException('La tienda no está conectada a Shopify');
+    if (this.running.has(shopId)) throw new ConflictException('Se está importando o sincronizando esta tienda: intenta en unos segundos');
+    const gid = await this.repo.productGid(shopId, productId);
+    if (!gid) throw new NotFoundException('El producto no está vinculado a esta tienda de Shopify');
+    if (!(await this.products.forShopify(tenant.tenantId, productId))) throw new NotFoundException('Producto no encontrado');
+
+    const warnings: ShopifyImportWarning[] = [];
+    const warn = (product: string | null, message: string) => {
+      if (warnings.length < MAX_IMPORT_WARNINGS) warnings.push({ product, message });
+    };
+    this.running.add(shopId);
+    try {
+      await this.importProduct(tenant, userId, shopId, gid, productId, warn);
+      const adjusted = await this.importProductExtras(tenant, userId, shopId, gid, productId, { stock: true });
+      await this.audit.record({
+        tenantId: tenant.tenantId,
+        shopId,
+        userId,
+        source: 'SHOPIFY_SYNC',
+        entityType: 'Product',
+        entityId: productId,
+        action: 'SHOPIFY_PULL',
+        changes: { stock: { adjusted } },
+      });
+      return { stock: { adjusted }, warnings };
+    } finally {
+      this.running.delete(shopId);
+    }
+  }
+
+  /**
+   * Sincronización periódica de una tienda: trae solo lo que cambió en Shopify desde `since` (productos,
+   * colecciones y stock). Lo que el ERP aún no entregó a la tienda no se pisa. undefined si la tienda
+   * se está importando ahora (se reintenta en la próxima vuelta).
+   */
+  async pollShop(tenantId: number, shopId: number, since: Date): Promise<ShopifyPollResult | undefined> {
+    if (this.running.has(shopId)) return undefined;
+    this.running.add(shopId);
+    try {
+      // Sin usuario: lo hace el sistema (en el kardex y la auditoría figura como Shopify).
+      const tenant: TenantContext = { tenantId, slug: await this.repo.tenantSlug(tenantId), tenantUserId: 0, role: 'system', permissions: [], allowedShopIds: null };
+      // Avisos (datos omitidos, productos que fallaron): al log; los fallos se cuentan aparte.
+      const warn = (product: string | null, message: string) => {
+        this.logger.warn(`Sincronización de la tienda ${shopId}: ${product ?? ''} ${message}`);
+      };
+      const products = await this.importProducts(tenant, null, shopId, warn, since);
+      // Colecciones de los productos que cambiaron (agregar a una colección manual cambia el producto).
+      for (const { gid, productId } of products.imported) {
+        await this.importProductExtras(tenant, null, shopId, gid, productId, { stock: false });
+      }
+      const collections = await this.importCollections(tenant, null, shopId, since);
+      const locationIds = await this.repo.linkedLocations(tenantId, shopId);
+      const stock = await this.importStock(tenant, null, shopId, locationIds, since);
+      return { products: products.created + products.updated, collections: collections.created + collections.updated, stock, failed: products.failed };
     } finally {
       this.running.delete(shopId);
     }
@@ -97,7 +177,7 @@ export class ShopifyImportService {
    * Cada ubicación activa de Shopify queda emparejada con una bodega: la ya vinculada, una bodega
    * con el mismo nombre que aún no esté vinculada, o una bodega nueva.
    */
-  private async importLocations(tenant: TenantContext, userId: number, shopId: number) {
+  private async importLocations(tenant: TenantContext, userId: number | null, shopId: number) {
     const nodes = await this.paginate<ShopifyLocationNode>(tenant, shopId, LOCATIONS_QUERY, {}, (d) => (d as { locations: Page<ShopifyLocationNode> }).locations);
     const linked = await this.repo.linkedLocations(tenant.tenantId, shopId);
     const locationIds = new Map<string, number>();
@@ -170,16 +250,26 @@ export class ShopifyImportService {
 
   private async importProducts(
     tenant: TenantContext,
-    userId: number,
+    userId: number | null,
     shopId: number,
     warn: (product: string | null, message: string) => void,
-  ): Promise<ShopifyImportResponse['products']> {
-    const summaries = await this.paginate<ProductSummary>(tenant, shopId, PRODUCT_IDS_QUERY, {}, (d) => (d as { products: Page<ProductSummary> }).products);
+    since?: Date,
+  ): Promise<ShopifyImportResponse['products'] & { imported: { gid: string; productId: number }[] }> {
+    const summaries = await this.paginate<ProductSummary>(
+      tenant,
+      shopId,
+      PRODUCT_IDS_QUERY,
+      { query: since ? updatedSince(since) : null },
+      (d) => (d as { products: Page<ProductSummary> }).products,
+    );
     const links = await this.repo.links(shopId, 'PRODUCT', summaries.map((p) => p.id));
     // Productos vigentes en el ERP -> su categoría actual.
     const active = await this.repo.activeProductCategories(tenant.tenantId, [...links.values()].map((l) => l.erpId));
     const known = await this.taxonomy.byIds(summaries.flatMap((s) => (s.category ? [s.category.id] : [])));
+    // Con cambios del ERP aún sin entregar a la tienda: manda el ERP (se enviarán y Shopify quedará igual).
+    const unsent = await this.repo.productsWithPendingPush(shopId, [...active.keys()]);
     const counts = { total: summaries.length, created: 0, updated: 0, unchanged: 0, failed: 0 };
+    const imported: { gid: string; productId: number }[] = [];
 
     for (const summary of summaries) {
       const link = links.get(summary.id);
@@ -194,8 +284,14 @@ export class ShopifyImportService {
         } else counts.unchanged++;
         continue;
       }
+      if (productId && unsent.has(productId)) {
+        counts.unchanged++;
+        if (!since) warn(summary.title, 'Tiene cambios del ERP aún sin enviar a Shopify: se conservaron los del ERP');
+        continue;
+      }
       try {
-        await this.importProduct(tenant, userId, shopId, summary.id, productId, warn);
+        const savedId = await this.importProduct(tenant, userId, shopId, summary.id, productId, warn);
+        imported.push({ gid: summary.id, productId: savedId });
         counts[productId ? 'updated' : 'created']++;
       } catch (error) {
         counts.failed++;
@@ -204,17 +300,17 @@ export class ShopifyImportService {
         warn(summary.title, message);
       }
     }
-    return counts;
+    return { ...counts, imported };
   }
 
   private async importProduct(
     tenant: TenantContext,
-    userId: number,
+    userId: number | null,
     shopId: number,
     gid: string,
     productId: number | undefined,
     warn: (product: string | null, message: string) => void,
-  ): Promise<void> {
+  ): Promise<number> {
     const { product, variants } = await this.fetchProduct(tenant, shopId, gid);
 
     // Variantes del ERP que se conservan (vinculadas y aún vigentes en el producto).
@@ -261,6 +357,59 @@ export class ShopifyImportService {
       ]),
     ];
     await this.repo.transaction((tx) => this.repo.upsertLinks(tenant.tenantId, shopId, linksToSave, tx));
+    return saved.id;
+  }
+
+  /**
+   * Colecciones del producto (las vinculadas a la tienda) y, si se pide, su stock en las bodegas en espejo.
+   * Una colección nueva en Shopify aún no importada se omite (la trae la importación o la sincronización).
+   */
+  private async importProductExtras(
+    tenant: TenantContext,
+    userId: number | null,
+    shopId: number,
+    gid: string,
+    productId: number,
+    options: { stock: boolean },
+  ): Promise<number> {
+    let after: string | null = null;
+    let collectionGids: string[] = [];
+    const levels: { itemGid: string; locationGid: string; available: number }[] = [];
+    do {
+      const data: ProductExtrasPayload = await this.connection.graphql<ProductExtrasPayload>(tenant.tenantId, shopId, PRODUCT_EXTRAS_QUERY, { id: gid, after });
+      if (!data.product) return 0;
+      if (!after) collectionGids = data.product.collections.nodes.map((c) => c.id);
+      for (const v of data.product.variants.nodes) {
+        for (const l of v.inventoryItem.inventoryLevels.nodes) {
+          levels.push({ itemGid: v.inventoryItem.id, locationGid: l.location.id, available: l.quantities.find((q) => q.name === 'available')?.quantity ?? 0 });
+        }
+      }
+      after = data.product.variants.pageInfo.hasNextPage ? data.product.variants.pageInfo.endCursor : null;
+    } while (after);
+
+    const collectionLinks = await this.repo.links(shopId, 'COLLECTION', collectionGids);
+    const collectionIds = await this.repo.activeCollectionIds(tenant.tenantId, [...collectionLinks.values()].map((l) => l.erpId));
+    await this.repo.transaction((tx) => this.repo.setProductShopCollections(tenant.tenantId, shopId, productId, [...collectionIds], tx));
+    if (!options.stock) return 0;
+
+    const locationIds = await this.repo.linkedLocations(tenant.tenantId, shopId);
+    const items = await this.repo.links(shopId, 'INVENTORY_ITEM', [...new Set(levels.map((l) => l.itemGid))]);
+    const entries = levels.flatMap((l) => {
+      const item = items.get(l.itemGid);
+      const locationId = locationIds.get(l.locationGid);
+      return item && locationId ? [{ inventoryItemId: item.erpId, locationId, available: l.available }] : [];
+    });
+    return this.stock.syncFromShopify(tenant.tenantId, shopId, userId, await this.pullable(shopId, entries));
+  }
+
+  /**
+   * Del stock leído en Shopify, el que puede reemplazar al del ERP: solo en bodegas en espejo (con porcentaje
+   * o colchón Shopify muestra otra cifra) y solo si el ERP no tiene un envío de stock pendiente para ese ítem.
+   */
+  private async pullable<T extends { inventoryItemId: number; locationId: number }>(shopId: number, entries: T[]): Promise<T[]> {
+    const mirror = await this.repo.mirrorLocationIds(shopId);
+    const pending = await this.repo.itemsWithPendingStockPush(shopId, [...new Set(entries.map((e) => e.inventoryItemId))]);
+    return entries.filter((e) => mirror.has(e.locationId) && !pending.has(e.inventoryItemId));
   }
 
   /** Producto con TODAS sus variantes (paginadas de 100 en 100). */
@@ -317,17 +466,97 @@ export class ShopifyImportService {
     return result;
   }
 
+  // ---------- colecciones ----------
+
+  /**
+   * Cada colección de la tienda queda emparejada con una del ERP (la ya vinculada, una con la misma URL
+   * aún sin vincular, o una nueva) y con exactamente los productos que tiene en Shopify. Las automáticas
+   * se guardan con sus reglas (en el ERP no se eligen a mano).
+   */
+  private async importCollections(
+    tenant: TenantContext,
+    userId: number | null,
+    shopId: number,
+    since?: Date,
+  ): Promise<ShopifyImportResponse['collections']> {
+    const query = { query: since ? updatedSince(since) : null };
+    const nodes = await this.paginate<ShopifyCollectionNode>(tenant, shopId, COLLECTIONS_QUERY, query, (d) => (d as { collections: Page<ShopifyCollectionNode> }).collections);
+    const links = await this.repo.links(shopId, 'COLLECTION', nodes.map((n) => n.id));
+    const active = await this.repo.activeCollectionIds(tenant.tenantId, [...links.values()].map((l) => l.erpId));
+    const counts = { total: nodes.length, created: 0, updated: 0 };
+
+    for (const node of nodes) {
+      const productGids = await this.paginate<{ id: string }>(
+        tenant,
+        shopId,
+        COLLECTION_PRODUCTS_QUERY,
+        { id: node.id },
+        (d) => (d as { collection: { products: Page<{ id: string }> } | null }).collection?.products ?? EMPTY_PAGE,
+      );
+      const productLinks = await this.repo.links(shopId, 'PRODUCT', productGids.map((p) => p.id));
+      const productIds = await this.repo.activeProductCategories(tenant.tenantId, [...productLinks.values()].map((l) => l.erpId));
+      const values = {
+        title: node.title.trim().slice(0, 255) || node.handle,
+        descriptionHtml: node.descriptionHtml.trim() || null,
+        type: node.ruleSet ? ('SMART' as const) : ('MANUAL' as const),
+        ruleSet: node.ruleSet,
+      };
+
+      await this.repo.transaction(async (tx) => {
+        const linked = links.get(node.id);
+        let collectionId = linked && active.has(linked.erpId) ? linked.erpId : undefined;
+        collectionId ??= await this.repo.unlinkedCollectionByHandle(tenant.tenantId, shopId, node.handle, tx);
+        if (collectionId) {
+          await this.repo.updateCollection(tenant.tenantId, collectionId, values, tx);
+          counts.updated++;
+        } else {
+          const base = slugify(node.handle) || slugify(node.title) || 'coleccion';
+          const handle = nextAvailableSlug(base, await this.repo.takenCollectionHandles(tenant.tenantId, base, tx));
+          collectionId = await this.repo.insertCollection({ tenantId: tenant.tenantId, handle, ...values }, tx);
+          counts.created++;
+          await this.audit.record(
+            {
+              tenantId: tenant.tenantId,
+              shopId,
+              userId,
+              source: 'SHOPIFY_SYNC',
+              entityType: 'Collection',
+              entityId: collectionId,
+              action: 'CREATE',
+              changes: { new: { title: values.title, handle, type: values.type, shopifyGid: node.id } },
+            },
+            tx,
+          );
+        }
+        await this.repo.replaceCollectionProducts(tenant.tenantId, shopId, collectionId, [...productIds.keys()], tx);
+        await this.repo.upsertLinks(tenant.tenantId, shopId, [{ resourceType: 'COLLECTION', erpId: collectionId, shopifyGid: node.id }], tx);
+      });
+    }
+    return counts;
+  }
+
   // ---------- stock ----------
 
-  /** Iguala el disponible de cada variante importada en cada bodega emparejada. */
-  private async importStock(tenant: TenantContext, userId: number, shopId: number, locationIds: Map<string, number>): Promise<number> {
+  /**
+   * Iguala el disponible de cada variante importada en cada bodega emparejada en espejo (con `since`, solo
+   * los niveles que cambiaron en Shopify desde entonces).
+   */
+  private async importStock(
+    tenant: TenantContext,
+    userId: number | null,
+    shopId: number,
+    locationIds: Map<string, number>,
+    since?: Date,
+  ): Promise<number> {
     const levels: { itemGid: string; locationId: number; available: number }[] = [];
+    const mirror = await this.repo.mirrorLocationIds(shopId);
     for (const [gid, locationId] of locationIds) {
+      if (!mirror.has(locationId)) continue; // con porcentaje o colchón, la cifra de Shopify no es la del ERP
       const nodes = await this.paginate<{ item: { id: string }; quantities: { name: string; quantity: number }[] }>(
         tenant,
         shopId,
         LOCATION_LEVELS_QUERY,
-        { id: gid },
+        { id: gid, query: since ? updatedSince(since) : null },
         (d) => (d as { location: { inventoryLevels: Page<never> } | null }).location?.inventoryLevels ?? EMPTY_PAGE,
       );
       for (const n of nodes) {
@@ -340,7 +569,7 @@ export class ShopifyImportService {
       const item = items.get(l.itemGid);
       return item ? [{ inventoryItemId: item.erpId, locationId: l.locationId, available: l.available }] : [];
     });
-    return this.stock.syncFromShopify(tenant.tenantId, shopId, userId, entries);
+    return this.stock.syncFromShopify(tenant.tenantId, shopId, userId, await this.pullable(shopId, entries));
   }
 
   // ---------- utilidades ----------

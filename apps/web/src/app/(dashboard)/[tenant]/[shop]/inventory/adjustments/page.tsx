@@ -38,6 +38,6 @@ async function AdjustmentsSection({ params, searchParams }: Pick<Props, 'params'
   const query = adjustmentsQuerySchema.parse({ ...readTableQuery(search), locationId: location.locationId });
   const page = await getAdjustmentsPage(tenant, query);
 
-  return <AdjustmentsTable page={page} searchQuery={query.q} />;
+  return <AdjustmentsTable tenant={tenant} page={page} searchQuery={query.q} canWrite={can(membership, 'inventory:write')} />;
 
 }

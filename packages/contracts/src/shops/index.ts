@@ -150,6 +150,15 @@ export type ShopifyConnectionInfo = {
   planName: string | null;
   primaryDomain: string | null;
   connectedAt: string;
+  /** Última revisión automática de cambios en Shopify (null = aún no se revisó). Solo en la lista de tiendas. */
+  lastSync: ShopifyLastSync | null;
+};
+
+export type ShopifyLastSync = {
+  at: string;
+  /** Lo que se trajo al ERP (null si falló). */
+  result: { products: number; collections: number; stock: number; failed: number } | null;
+  error: string | null;
 };
 
 /** Opción liviana de tienda para selectores (sin paginar). */

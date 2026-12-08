@@ -3,6 +3,7 @@ import { ProductFormSkeleton } from '@/components/skeletons';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
+import { getCollectionOptions } from '@/features/collections/api/collections.server';
 import { getLocationOptions } from '@/features/locations/api/locations.server';
 import { getProduct, getProductFacets } from '@/features/products/api/products.server';
 import ProductForm from '@/features/products/components/ProductForm';
@@ -31,10 +32,11 @@ async function ProductDetail({ params }: Pick<Props, 'params'>) {
   }
 
   const canSeeStock = can(membership, 'inventory:read');
-  const [product, locations, facets] = await Promise.all([
+  const [product, locations, facets, collections] = await Promise.all([
     getProduct(tenant, productId),
     canSeeStock ? getLocationOptions(tenant) : Promise.resolve([]),
     getProductFacets(tenant),
+    getCollectionOptions(tenant),
   ]);
   if (!product) notFound();
 
@@ -49,6 +51,7 @@ async function ProductDetail({ params }: Pick<Props, 'params'>) {
       canWrite={can(membership, 'catalog:write')}
       locations={locations}
       facets={facets}
+      collections={collections}
     />
   );
 }

@@ -1,4 +1,4 @@
-import type { ProductInput, ProductResponse, ProductStatus, TaxonomyCategoryResponse } from '@erp/contracts';
+import type { CollectionOption, ProductInput, ProductResponse, ProductStatus, TaxonomyCategoryResponse } from '@erp/contracts';
 import { emptyFields, newUid, type OptionDraft, sortVariants, type VariantDraft } from '../variants/variant-ops';
 
 // Estado del formulario de producto (las reglas de opciones/variantes viven en variants/variant-ops.ts).
@@ -12,6 +12,8 @@ export type ProductFormState = {
   /** Categoría de la taxonomía estándar de Shopify (null = sin categoría). */
   category: TaxonomyCategoryResponse | null;
   tags: string[];
+  /** Colecciones (manuales y automáticas; solo las manuales se envían). */
+  collections: CollectionOption[];
   seoTitle: string;
   seoDescription: string;
   /** URL del producto ('' al crear = se genera desde el título). */
@@ -34,6 +36,7 @@ export function initialState(product?: ProductResponse): ProductFormState {
       productType: '',
       category: null,
       tags: [],
+      collections: [],
       seoTitle: '',
       seoDescription: '',
       handle: '',
@@ -80,6 +83,7 @@ export function initialState(product?: ProductResponse): ProductFormState {
     productType: product.productType ?? '',
     category: product.category,
     tags: product.tags,
+    collections: product.collections,
     seoTitle: product.seoTitle ?? '',
     seoDescription: product.seoDescription ?? '',
     handle: product.handle,
@@ -100,6 +104,7 @@ export function toInput(state: ProductFormState): ProductInput {
     productType: state.productType,
     categoryId: state.category?.id ?? '',
     tags: state.tags,
+    collectionIds: state.collections.filter((c) => c.type === 'MANUAL').map((c) => c.id),
     seoTitle: state.seoTitle,
     seoDescription: state.seoDescription,
     handle: state.handle,

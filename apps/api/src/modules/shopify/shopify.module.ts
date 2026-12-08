@@ -11,12 +11,17 @@ import { ShopifyImportService } from './import/shopify-import.service.js';
 import { ShopifyAdminClient } from './shopify-admin.client.js';
 import { ShopifyConnectionService } from './shopify-connection.service.js';
 import { ShopifyController } from './shopify.controller.js';
+import { ShopifyPollService } from './poll/shopify-poll.service.js';
+import { ShopifyProductPushRepository } from './product-push/shopify-product-push.repository.js';
+import { ShopifyProductPushService } from './product-push/shopify-product-push.service.js';
+import { ShopifyStockPushRepository } from './stock-push/shopify-stock-push.repository.js';
+import { ShopifyStockPushService } from './stock-push/shopify-stock-push.service.js';
 
-/** Integración con Shopify: conexión de tiendas, cliente del Admin API e importación (ubicaciones, productos y stock). */
+/** Integración con Shopify: conexión de tiendas, cliente del Admin API importación (ubicaciones, productos y stock) envío del stock y de los productos del ERP a Shopify, y sincronización periódica Shopify -> ERP. */
 @Module({
   imports: [DatabaseModule, AuditModule, IdentityModule, ShopsModule, CatalogModule, InventoryModule],
   controllers: [ShopifyController],
-  providers: [TokenCipher, ShopifyAdminClient, ShopifyConnectionService, ShopifyImportRepository, ShopifyImportService],
+  providers: [TokenCipher, ShopifyAdminClient, ShopifyConnectionService, ShopifyImportRepository, ShopifyImportService, ShopifyStockPushRepository, ShopifyStockPushService, ShopifyProductPushRepository, ShopifyProductPushService, ShopifyPollService],
   exports: [ShopifyAdminClient, ShopifyConnectionService],
 })
 export class ShopifyModule {}

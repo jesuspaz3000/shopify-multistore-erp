@@ -18,8 +18,8 @@ import ShopSwitcher, { ALL_SHOPS } from '@/features/shop-switcher/components/Sho
 import type { ShopOption } from '@/features/shop-switcher/types';
 import { useUiStore } from '@/stores/UiStoreProvider';
 import Sidebar from './Sidebar';
+import { DRAWER_WIDTH } from './layout-sizes';
 
-const DRAWER_WIDTH = 248;
 
 type AppShellProps = {
   me: MeResponse;
