@@ -10,6 +10,8 @@ import { CollectionsService } from './collections/collections.service.js';
 import { MediaController } from './media/media.controller.js';
 import { MediaRepository } from './media/media.repository.js';
 import { MediaService } from './media/media.service.js';
+import { ProductExportRepository } from './products/export/product-export.repository.js';
+import { ProductExportService } from './products/export/product-export.service.js';
 import { ProductsController } from './products/products.controller.js';
 import { ProductsRepository } from './products/products.repository.js';
 import { ProductsService } from './products/products.service.js';
@@ -23,7 +25,7 @@ import { TaxonomyService } from './taxonomy/taxonomy.service.js';
 @Module({
   imports: [DatabaseModule, AuditModule, IdentityModule, InventoryModule, StorageModule],
   controllers: [ProductsController, CollectionsController, MediaController, TaxonomyController],
-  providers: [ProductsRepository, ProductsService, TenantCurrencyReader, MediaRepository, MediaService, TaxonomyRepository, TaxonomyService, CollectionsRepository, CollectionsService],
+  providers: [ProductsRepository, ProductsService, ProductExportRepository, ProductExportService, TenantCurrencyReader, MediaRepository, MediaService, TaxonomyRepository, TaxonomyService, CollectionsRepository, CollectionsService],
   exports: [CollectionsService, ProductsService, MediaService, TaxonomyService, TaxonomyRepository],
 })
 export class CatalogModule {}

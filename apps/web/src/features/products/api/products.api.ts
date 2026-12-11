@@ -1,4 +1,4 @@
-import type { ProductBulkInput, ProductBulkResponse, ProductInput, ProductResponse, RetryProductPushResponse, ShopifyProductPullResponse } from '@erp/contracts';
+import type { ProductBulkInput, ProductExportInput, ProductBulkResponse, ProductInput, ProductResponse, RetryProductPushResponse, ShopifyProductPullResponse } from '@erp/contracts';
 import { http } from '@/lib/http';
 
 // Mutaciones del catálogo (Client Components).
@@ -22,3 +22,15 @@ export const pullProductFromShopify = (tenant: string, shopId: number, productId
   http.post<ShopifyProductPullResponse>(`/tenants/${encodeURIComponent(tenant)}/shops/${shopId}/shopify/products/${productId}/pull`, undefined, {
     timeout: 120_000,
   });
+
+/** Exporta productos a CSV (formato de Shopify) y lo descarga en el navegador. */
+export async function exportProducts(tenant: string, input: ProductExportInput): Promise<void> {
+  // Catálogos grandes: el archivo se arma por lotes en la API, puede tardar.
+  const { blob, filename } = await http.download(`${base(tenant)}/export`, input, { timeout: 300_000 });
+  const url = URL.createObjectURL(blob);
+  const link = Object.assign(document.createElement('a'), { href: url, download: filename ?? 'productos.csv' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000); // tras iniciar la descarga
+}

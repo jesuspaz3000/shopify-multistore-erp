@@ -103,6 +103,16 @@ export class ProductsRepository {
     return { items, total };
   }
 
+  /** Ids de todos los productos que cumplen el filtro, en el orden de la lista (exportación). */
+  async filteredIds(tenantId: number, query: Pick<ProductsQuery, 'q' | 'status'>, shopId?: number, tx: Executor = this.db): Promise<number[]> {
+    const rows = await tx
+      .select({ id: products.id })
+      .from(products)
+      .where(this.filter(tenantId, query, shopId))
+      .orderBy(desc(products.updatedAt), desc(products.id));
+    return rows.map((r) => r.id);
+  }
+
   /** Id de una tienda de la empresa por su handle (undefined si no existe). */
   async shopIdByHandle(tenantId: number, handle: string, tx: Executor = this.db): Promise<number | undefined> {
     const [row] = await tx

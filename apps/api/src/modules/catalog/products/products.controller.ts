@@ -6,6 +6,8 @@ import {
   type ProductBulkResponse,
   productBulkSchema,
   type ProductData,
+  type ProductExportData,
+  productExportSchema,
   type ProductFacetsResponse,
   productInputSchema,
   type ProductListItem,
@@ -19,6 +21,7 @@ import { CurrentAuth } from '../../../shared/http/current-auth.decorator.js';
 import type { AuthContext, TenantContext } from '../../../shared/http/request-context.js';
 import { CurrentTenant, RequirePermission } from '../../../shared/tenancy/current-tenant.decorator.js';
 import { TenantGuard } from '../../identity/index.js';
+import { ProductExportService } from './export/product-export.service.js';
 import { ProductsService } from './products.service.js';
 
 const productIdSchema = z.coerce.number().int().positive();
@@ -28,7 +31,10 @@ const productIdSchema = z.coerce.number().int().positive();
 @UseGuards(TenantGuard)
 @Controller('tenants/:tenant/products')
 export class ProductsController {
-  constructor(private readonly products: ProductsService) {}
+  constructor(
+    private readonly products: ProductsService,
+    private readonly exporter: ProductExportService,
+  ) {}
 
   @Get()
   @RequirePermission('catalog:read')
@@ -58,6 +64,22 @@ export class ProductsController {
     @Body({ schema: productBulkSchema }) body: ProductBulkData,
   ): Promise<ProductBulkResponse> {
     return this.products.bulk(tenant, auth.user.id, body);
+  }
+
+  @Post('export')
+  @HttpCode(200)
+  @RequirePermission('catalog:read')
+  @ApiOperation({ summary: 'Exportar productos a CSV (formato de Shopify): los ids indicados o todos los que cumplen los filtros' })
+  async export(@CurrentTenant() tenant: TenantContext, @Body({ schema: productExportSchema }) body: ProductExportData): Promise<Response> {
+    const file = await this.exporter.export(tenant, body);
+    return new Response(file.body, {
+      headers: {
+        'content-type': 'text/csv; charset=utf-8',
+        'content-disposition': `attachment; filename="${file.filename}"`,
+        'x-product-count': String(file.productCount),
+        'cache-control': 'no-store',
+      },
+    });
   }
 
   @Get(':productId')

@@ -319,6 +319,42 @@ export type ProductBulkInput = z.input<typeof productBulkSchema>;
 export type ProductBulkData = z.output<typeof productBulkSchema>;
 export type ProductBulkResponse = { affected: number };
 
+/**
+ * Exportar productos a CSV (formato de Shopify). `spreadsheet`: con marca UTF-8 (BOM) para que Excel o
+ * Numbers lean bien las tildes; `plain`: UTF-8 sin BOM, para un editor de texto u otro sistema.
+ */
+export const PRODUCT_EXPORT_FORMATS = ['spreadsheet', 'plain'] as const;
+export type ProductExportFormat = (typeof PRODUCT_EXPORT_FORMATS)[number];
+
+/**
+ * Qué exportar: `ids` (página actual o seleccionados) o, sin ids, todos los que cumplen los filtros
+ * (búsqueda, estado y tienda; sin filtros = todos los productos).
+ */
+export const productExportSchema = z.object({
+  ids: z
+    .array(z.number().int().positive())
+    .min(1, 'Selecciona al menos un producto')
+    .max(250, 'Máximo 250 productos')
+    .transform((ids) => [...new Set(ids)])
+    .optional(),
+  q: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((v) => (v ? v : undefined)),
+  status: z.enum(PRODUCT_STATUSES).optional(),
+  shop: z
+    .string()
+    .trim()
+    .max(100)
+    .regex(/^[a-z0-9-]+$/)
+    .optional(),
+  format: z.enum(PRODUCT_EXPORT_FORMATS, 'Formato inválido').default('spreadsheet'),
+});
+export type ProductExportInput = z.input<typeof productExportSchema>;
+export type ProductExportData = z.output<typeof productExportSchema>;
+
 /** Valores ya usados en el catálogo (sugerencias de tipo, proveedor y etiquetas). */
 export type ProductFacetsResponse = { productTypes: string[]; vendors: string[]; tags: string[] };
 

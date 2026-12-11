@@ -1,4 +1,4 @@
-import type { AxiosInstance, AxiosRequestConfig } from 'axios';
+import { type AxiosInstance, type AxiosRequestConfig, isAxiosError } from 'axios';
 import { toApiError } from './errors';
 
 export type Http = ReturnType<typeof createHttp>;
@@ -24,6 +24,26 @@ export function createHttp(instance: AxiosInstance) {
     put: <T>(url: string, body?: unknown) => request<T>({ method: 'PUT', url, data: body }),
     patch: <T>(url: string, body?: unknown) => request<T>({ method: 'PATCH', url, data: body }),
     delete: <T>(url: string) => request<T>({ method: 'DELETE', url }),
+    /**
+     * Descarga de un archivo generado por la API (POST con body): devuelve el archivo y su nombre
+     * (de Content-Disposition). Si falla, el error llega como Blob: se lee como JSON para el mensaje.
+     */
+    download: async (url: string, body?: unknown, options?: Pick<AxiosRequestConfig, 'timeout'>): Promise<{ blob: Blob; filename: string | null }> => {
+      try {
+        const res = await instance.request<Blob>({ method: 'POST', url, data: body, responseType: 'blob', ...options });
+        const disposition = String(res.headers['content-disposition'] ?? '');
+        return { blob: res.data, filename: /filename="([^"]+)"/.exec(disposition)?.[1] ?? null };
+      } catch (error) {
+        if (isAxiosError(error) && error.response?.data instanceof Blob) {
+          try {
+            error.response.data = JSON.parse(await error.response.data.text());
+          } catch {
+            // Sin cuerpo JSON: se usa el mensaje genérico.
+          }
+        }
+        throw toApiError(error);
+      }
+    },
     /** Subida de archivos (multipart): más tiempo que una petición normal (imágenes de hasta 20 MB). */
     upload: <T>(url: string, form: FormData) => request<T>({ method: 'POST', url, data: form, timeout: 120_000 }),
   };

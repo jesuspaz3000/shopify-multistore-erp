@@ -47,6 +47,7 @@ async function ProductsSection({ params, searchParams }: Pick<Props, 'params' | 
       basePath={`/${tenant}/${shop}/products`}
       page={page}
       shopName={currentShop?.name ?? null}
+      shop={currentShop?.handle ?? null}
       searchQuery={query.q}
       status={query.status}
       filtered={!!query.q || !!query.status}

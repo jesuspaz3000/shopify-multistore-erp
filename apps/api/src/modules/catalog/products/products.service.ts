@@ -49,15 +49,18 @@ export class ProductsService {
     private readonly collections: CollectionsService,
   ) {}
 
-  async list(tenant: TenantContext, query: ProductsQuery): Promise<Paginated<ProductListItem>> {
-    // Una tienda: solo sus productos. Que no exista o el usuario no tenga acceso = 404 (no se revela).
-    let shopId: number | undefined;
-    if (query.shop) {
-      shopId = await this.repo.shopIdByHandle(tenant.tenantId, query.shop);
-      if (!shopId || (tenant.allowedShopIds && !tenant.allowedShopIds.includes(shopId))) {
-        throw new NotFoundException('Tienda no encontrada');
-      }
+  /** Una tienda: solo sus productos. Que no exista o el usuario no tenga acceso = 404 (no se revela). */
+  async resolveShopId(tenant: TenantContext, handle: string | undefined): Promise<number | undefined> {
+    if (!handle) return undefined;
+    const shopId = await this.repo.shopIdByHandle(tenant.tenantId, handle);
+    if (!shopId || (tenant.allowedShopIds && !tenant.allowedShopIds.includes(shopId))) {
+      throw new NotFoundException('Tienda no encontrada');
     }
+    return shopId;
+  }
+
+  async list(tenant: TenantContext, query: ProductsQuery): Promise<Paginated<ProductListItem>> {
+    const shopId = await this.resolveShopId(tenant, query.shop);
     const [{ items, total }, currency] = await Promise.all([
       this.repo.listPage(tenant.tenantId, query, shopId),
       this.currency.of(tenant.tenantId),

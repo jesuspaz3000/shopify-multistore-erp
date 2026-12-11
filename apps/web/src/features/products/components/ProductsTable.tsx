@@ -2,6 +2,7 @@
 
 import type { Paginated, ProductBulkAction, ProductListItem, ProductStatus } from '@erp/contracts';
 import AddIcon from '@mui/icons-material/Add';
+import FileUploadOutlinedIcon from '@mui/icons-material/FileUploadOutlined';
 import ImageOutlinedIcon from '@mui/icons-material/ImageOutlined';
 import SellOutlinedIcon from '@mui/icons-material/SellOutlined';
 import Avatar from '@mui/material/Avatar';
@@ -26,6 +27,7 @@ import { useUiStore } from '@/stores/UiStoreProvider';
 import { mediaSrc } from '../api/media.api';
 import { bulkProducts } from '../api/products.api';
 import { PRODUCT_STATUS_LABELS, priceRange } from '../product-labels';
+import ExportProductsDialog from './ExportProductsDialog';
 
 type Props = {
   tenant: string;
@@ -34,6 +36,8 @@ type Props = {
   page: Paginated<ProductListItem>;
   /** Tienda elegida arriba (solo sus productos); null = todas las tiendas (catálogo completo). */
   shopName: string | null;
+  /** Handle de esa tienda (null = todas). */
+  shop: string | null;
   searchQuery?: string;
   status?: ProductStatus;
   /** Hay algún filtro activo (búsqueda o estado). */
@@ -75,7 +79,7 @@ function InventoryText({ product }: { product: ProductListItem }) {
 }
 
 /** Catálogo maestro: pestañas por estado, búsqueda, selección y acciones en bloque. */
-export default function ProductsTable({ tenant, basePath, page, shopName, searchQuery, status, filtered, canWrite }: Props) {
+export default function ProductsTable({ tenant, basePath, page, shopName, shop, searchQuery, status, filtered, canWrite }: Props) {
   const router = useRouter();
   const notify = useUiStore((s) => s.notify);
   const { setParams } = useTableParams();
@@ -83,6 +87,7 @@ export default function ProductsTable({ tenant, basePath, page, shopName, search
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<number[] | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   // La selección es de la página visible: al cambiar de página o filtro se descarta.
   const [selectionPage, setSelectionPage] = useState(page);
@@ -176,11 +181,18 @@ export default function ProductsTable({ tenant, basePath, page, shopName, search
             {shopName ? `De la tienda ${shopName}` : 'Catálogo de todas tus tiendas. Elige una tienda arriba para ver solo las suyas.'}
           </Typography>
         </Box>
-        {canWrite && (
-          <Button component={Link} href={`${basePath}/new`} variant="contained" startIcon={<AddIcon />} sx={{ flexShrink: 0 }}>
-            Agregar producto
-          </Button>
-        )}
+        <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+          {!noneAtAll && (
+            <Button variant="outlined" color="inherit" startIcon={<FileUploadOutlinedIcon />} onClick={() => setExporting(true)}>
+              Exportar
+            </Button>
+          )}
+          {canWrite && (
+            <Button component={Link} href={`${basePath}/new`} variant="contained" startIcon={<AddIcon />}>
+              Agregar producto
+            </Button>
+          )}
+        </Stack>
       </Stack>
 
       {noneAtAll ? (
@@ -254,6 +266,18 @@ export default function ProductsTable({ tenant, basePath, page, shopName, search
           </Box>
         </Stack>
       )}
+
+      <ExportProductsDialog
+        open={exporting}
+        onClose={() => setExporting(false)}
+        tenant={tenant}
+        shop={shop}
+        pageIds={page.items.map((p) => p.id)}
+        selectedIds={ids}
+        q={searchQuery}
+        status={status}
+        matches={filtered ? page.total : null}
+      />
 
       <ConfirmDialog
         item={confirmDelete}

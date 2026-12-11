@@ -596,6 +596,12 @@ describe('API (e2e)', () => {
         expect(inShop.items.map((p: { title: string }) => p.title)).toEqual(['Polera Shopify']);
         expect((await a.agent.get(`${t}/products?shop=${shop.handle}`).expect(200)).body.total).toBe(2);
         await a.agent.get(`${t}/products?shop=no-existe`).expect(404);
+        // Exportar la tienda: solo sus productos, con la URL de Shopify de la imagen y la ruta de la categoría.
+        const exported = (await a.agent.post(`${t}/products/export`).send({ shop: shop.handle, format: 'plain' }).expect(200)).text;
+        expect(exported).toContain('Polera Shopify,polera-shopify,');
+        expect(exported).toContain('https://cdn.shopify.com/s/files/polera.png,1,Frente');
+        expect(exported).toMatch(/,[^,]*> Tablas de snowboard,/);
+        expect(exported).not.toContain('Solo en el ERP');
         await a.agent.delete(`${t}/products/${local.id}`).expect(204);
         const poleraId = list.items.find((p: { title: string }) => p.title === 'Polera Shopify').id;
         const detail = (await a.agent.get(`${t}/products/${poleraId}`).expect(200)).body;
@@ -1174,6 +1180,77 @@ describe('API (e2e)', () => {
       await a.agent.post(`${t}/products/bulk`).send({ action: 'publicar', ids }).expect(400);
       expect((await a.agent.post(`${t}/products/bulk`).send({ action: 'delete', ids }).expect(200)).body.affected).toBe(2);
       expect((await a.agent.get(`${t}/products`).expect(200)).body.total).toBe(0);
+    });
+
+    it('exportar productos: CSV con el formato de Shopify (todos, ids, filtros), BOM para Excel y aislado por empresa', async () => {
+      const a = await registerCompany('Empresa Export E2E');
+      const b = await registerCompany('Empresa Export B E2E');
+      const t = `/tenants/${a.slug}`;
+      const polera = (
+        await a.agent
+          .post(`${t}/products`)
+          .send({
+            title: 'Polera, básica',
+            description: '<p>Algodón "peruano"</p>',
+            vendor: 'Marca X',
+            tags: ['verano', 'algodón'],
+            options: [{ name: 'Talla', values: ['S', 'M'] }],
+            variants: [
+              { optionValues: ['S'], price: '19.9', sku: 'EXP-S', weight: '0.25', weightUnit: 'KILOGRAMS' },
+              { optionValues: ['M'], price: '21', sku: 'EXP-M', inventoryPolicy: 'CONTINUE' },
+            ],
+          })
+          .expect(201)
+      ).body;
+      await a.agent
+        .post(`${t}/products`)
+        .send({ title: 'Taza', status: 'DRAFT', variants: [{ optionValues: [], price: '8', sku: 'EXP-T' }] })
+        .expect(201);
+      const otra = (await b.agent.post(`/tenants/${b.slug}/products`).send({ title: 'Ajeno', variants: [{ optionValues: [], price: '1' }] }).expect(201)).body;
+
+      const exportCsv = async (body: object) => {
+        const res = await a.agent
+          .post(`${t}/products/export`)
+          .send(body)
+          .buffer(true)
+          .parse((r, done) => {
+            const parts: Buffer[] = [];
+            r.on('data', (c: Buffer) => parts.push(c));
+            r.on('end', () => done(null, Buffer.concat(parts).toString('utf8')));
+          })
+          .expect(200);
+        return { res, text: res.body as string };
+      };
+
+      // Todos (Excel): BOM, encabezados de Shopify, filas por variante; el más reciente primero.
+      const all = await exportCsv({});
+      expect(all.res.headers['content-type']).toContain('text/csv');
+      expect(all.res.headers['content-disposition']).toMatch(new RegExp(`attachment; filename="productos_${a.slug}_\\d{4}-\\d{2}-\\d{2}\\.csv"`));
+      expect(all.res.headers['x-product-count']).toBe('2');
+      expect(all.text.startsWith('﻿Title,URL handle,Description,Vendor,Product category,Type,Tags,Status,SKU,')).toBe(true);
+      const lines = all.text.trimEnd().split('\n');
+      expect(lines).toHaveLength(4); // encabezado + taza + 2 variantes de la polera
+      expect(lines[1]).toMatch(/^Taza,taza,,,,,,draft,EXP-T,,Title,Default Title,/);
+      expect(lines[2]).toMatch(/^"Polera, básica",polera-basica,"<p>Algodón ""peruano""<\/p>",Marca X,,,"verano, algodón",active,EXP-S,,Talla,S,/);
+      expect(lines[2]).toContain(',19.90,,,true,shopify,deny,250,kg,true,manual,');
+      expect(lines[3]).toMatch(/^,polera-basica,,,,,,,EXP-M,,,M,/);
+      expect(lines[3]).toContain(',continue,');
+      expect(all.text).not.toContain('Ajeno');
+
+      // Sin formato: sin BOM. Por ids (los de otra empresa se ignoran) y por búsqueda/estado.
+      const byIds = await exportCsv({ ids: [polera.id, otra.id], format: 'plain' });
+      expect(byIds.text.startsWith('Title,')).toBe(true);
+      expect(byIds.res.headers['x-product-count']).toBe('1');
+      expect(byIds.text).toContain('EXP-S');
+      expect(byIds.text).not.toContain('EXP-T');
+      expect((await exportCsv({ q: 'taza' })).res.headers['x-product-count']).toBe('1');
+      expect((await exportCsv({ status: 'ACTIVE' })).text).not.toContain('EXP-T');
+      expect((await exportCsv({ q: 'no-existe' })).text.trimEnd().split('\n')).toHaveLength(1); // solo encabezado
+
+      await a.agent.post(`${t}/products/export`).send({ format: 'xlsx' }).expect(400);
+      await a.agent.post(`${t}/products/export`).send({ ids: [] }).expect(400);
+      await a.agent.post(`${t}/products/export`).send({ shop: 'no-existe' }).expect(404);
+      await b.agent.post(`${t}/products/export`).send({}).expect(404);
     });
 
     it('multimedia: sube imágenes verificando los bytes, las asigna al producto y las sirve solo a la empresa', async () => {
