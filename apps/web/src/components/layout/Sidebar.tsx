@@ -16,7 +16,6 @@ import ListItemButton from '@mui/material/ListItemButton';
 import ListItemIcon from '@mui/material/ListItemIcon';
 import ListItemText from '@mui/material/ListItemText';
 import ListSubheader from '@mui/material/ListSubheader';
-import { usePathname } from 'next/navigation';
 import Link from '@/components/ui/Link';
 import { NAVIGATION, navHref, type NavIcon } from '@/config/navigation';
 
@@ -43,8 +42,23 @@ function activeHref(pathname: string, hrefs: string[], overview: string): string
     .sort((a, b) => b.length - a.length)[0];
 }
 
-export default function Sidebar({ tenant, shop, onNavigate }: { tenant: string; shop: string; onNavigate?: () => void }) {
-  const pathname = usePathname();
+type SidebarProps = {
+  tenant: string;
+  shop: string;
+  /** Ruta que marca el menú: la de destino desde el click, sin esperar a que cargue la página. */
+  pathname: string;
+  /** Navegar dentro de la app (no se llama al abrir en otra pestaña). */
+  onNavigate: (href: string) => void;
+  /** Cualquier click en un enlace (cierra el menú móvil). */
+  onLinkClick?: () => void;
+};
+
+export default function Sidebar({ tenant, shop, pathname, onNavigate, onLinkClick }: SidebarProps) {
+  // La navegación la hace AppShell, para marcar el destino en la misma transición.
+  const navigateTo = (href: string) => (event: { preventDefault: () => void }) => {
+    event.preventDefault();
+    onNavigate(href);
+  };
   const overview = `/${tenant}/${shop}`;
   const allHrefs = NAVIGATION.flatMap((s) => s.items.flatMap((i) => [navHref(i, tenant, shop), ...(i.children ?? []).map((c) => navHref(c, tenant, shop))]));
   const active = activeHref(pathname, allHrefs, overview);
@@ -70,7 +84,8 @@ export default function Sidebar({ tenant, shop, onNavigate }: { tenant: string; 
                   component={Link}
                   href={href}
                   selected={active === href}
-                  onClick={onNavigate}
+                  onClick={onLinkClick}
+                  onNavigate={navigateTo(href)}
                   aria-expanded={children.length > 0 ? open : undefined}
                   sx={{ borderRadius: 1.5, mb: 0.25 }}
                 >
@@ -88,7 +103,8 @@ export default function Sidebar({ tenant, shop, onNavigate }: { tenant: string; 
                           component={Link}
                           href={child.href}
                           selected={active === child.href}
-                          onClick={onNavigate}
+                          onClick={onLinkClick}
+                          onNavigate={navigateTo(child.href)}
                           sx={{ borderRadius: 1.5, mb: 0.25, pl: 7, py: 0.5 }}
                         >
                           <ListItemText primary={child.label} slotProps={{ primary: { variant: 'body2' } }} />

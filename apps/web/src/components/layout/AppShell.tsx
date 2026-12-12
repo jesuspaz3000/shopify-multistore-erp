@@ -10,16 +10,16 @@ import IconButton from '@mui/material/IconButton';
 import Snackbar from '@mui/material/Snackbar';
 import Toolbar from '@mui/material/Toolbar';
 import Typography from '@mui/material/Typography';
-import { useParams } from 'next/navigation';
-import { useState } from 'react';
+import { useParams, usePathname, useRouter } from 'next/navigation';
+import { startTransition, useOptimistic, useState } from 'react';
 import ColorModeToggle from '@/components/ui/ColorModeToggle';
 import UserMenu from '@/features/auth/components/UserMenu';
 import ShopSwitcher, { ALL_SHOPS } from '@/features/shop-switcher/components/ShopSwitcher';
 import type { ShopOption } from '@/features/shop-switcher/types';
 import { useUiStore } from '@/stores/UiStoreProvider';
-import Sidebar from './Sidebar';
 import { DRAWER_WIDTH } from './layout-sizes';
-
+import NavigationSkeleton from './NavigationSkeleton';
+import Sidebar from './Sidebar';
 
 type AppShellProps = {
   me: MeResponse;
@@ -33,6 +33,17 @@ type AppShellProps = {
 export default function AppShell({ me, membership, shops, children }: AppShellProps) {
   const params = useParams<{ shop?: string }>();
   const shop = params.shop ?? ALL_SHOPS;
+  const router = useRouter();
+  const pathname = usePathname();
+  // usePathname cambia recién cuando responde el servidor. Desde el click se usa la ruta de destino: el menú se
+  // despliega al instante y el contenido pasa a skeleton. Al terminar la transición (o si falla) vuelve a la real.
+  const [targetPath, setTargetPath] = useOptimistic(pathname);
+  const navigating = targetPath !== pathname;
+  const navigate = (href: string) =>
+    startTransition(() => {
+      setTargetPath(href);
+      router.push(href);
+    });
   const mobileNavOpen = useUiStore((s) => s.mobileNavOpen);
   const setMobileNavOpen = useUiStore((s) => s.setMobileNavOpen);
   const toggleMobileNav = useUiStore((s) => s.toggleMobileNav);
@@ -49,7 +60,13 @@ export default function AppShell({ me, membership, shops, children }: AppShellPr
           {membership.companyName}
         </Typography>
       </Toolbar>
-      <Sidebar tenant={membership.slug} shop={shop} onNavigate={() => setMobileNavOpen(false)} />
+      <Sidebar
+        tenant={membership.slug}
+        shop={shop}
+        pathname={targetPath}
+        onNavigate={navigate}
+        onLinkClick={() => setMobileNavOpen(false)}
+      />
     </>
   );
 
@@ -94,7 +111,11 @@ export default function AppShell({ me, membership, shops, children }: AppShellPr
 
       <Box component="main" sx={{ flexGrow: 1, minWidth: 0, bgcolor: 'background.default' }}>
         <Toolbar />
-        <Box sx={{ p: { xs: 2, sm: 3 } }}>{children}</Box>
+        <Box sx={{ p: { xs: 2, sm: 3 } }}>
+          {navigating && <NavigationSkeleton path={targetPath} />}
+          {/* Se oculta, no se desmonta: conserva su estado si la navegación no se completa. */}
+          <Box sx={{ display: navigating ? 'none' : 'block' }}>{children}</Box>
+        </Box>
       </Box>
 
       {/* Aviso global arriba al centro; vive aquí para sobrevivir a navegaciones y router.refresh(). */}
