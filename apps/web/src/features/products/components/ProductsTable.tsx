@@ -20,7 +20,7 @@ import DataTable, { type Column } from '@/components/data-table/DataTable';
 import TableSearch from '@/components/data-table/TableSearch';
 import { useTableParams } from '@/components/data-table/useTableParams';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
-import Link from '@/components/ui/Link';
+import LinkButton from '@/components/ui/LinkButton';
 import TextLink from '@/components/ui/TextLink';
 import { ApiError } from '@/lib/http';
 import { useUiStore } from '@/stores/UiStoreProvider';
@@ -188,9 +188,9 @@ export default function ProductsTable({ tenant, basePath, page, shopName, shop, 
             </Button>
           )}
           {canWrite && (
-            <Button component={Link} href={`${basePath}/new`} variant="contained" startIcon={<AddIcon />}>
+            <LinkButton href={`${basePath}/new`} variant="contained" startIcon={<AddIcon />}>
               Agregar producto
-            </Button>
+            </LinkButton>
           )}
         </Stack>
       </Stack>
