@@ -1,4 +1,4 @@
-import { Inject, Module, type OnApplicationShutdown } from '@nestjs/common';
+import { Inject, Logger, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
@@ -7,6 +7,7 @@ import * as schema from './schema/index.js';
 
 export const PG_POOL = Symbol('PG_POOL');
 export const DB = Symbol('DB');
+const logger = new Logger('Database');
 
 export type Database = NodePgDatabase<typeof schema>;
 /** Cliente dentro de una transacción (mismo API que Database). */
@@ -19,11 +20,17 @@ export type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
     {
       provide: PG_POOL,
       inject: [ConfigService],
-      useFactory: (config: ConfigService<Env, true>) =>
-        new pg.Pool({
+      useFactory: (config: ConfigService<Env, true>) => {
+        const pool = new pg.Pool({
           connectionString: config.get('DATABASE_URL', { infer: true }),
           max: 10,
-        }),
+        });
+        // Una conexión inactiva que se corta (Postgres reiniciado, la PC suspendida, la red) emite
+        // 'error' en el pool: sin este manejador el proceso entero se cae. pg ya descarta esa conexión
+        // y abre otra en la próxima consulta.
+        pool.on('error', (error) => logger.warn(`Se cortó una conexión inactiva con PostgreSQL: ${error.message}`));
+        return pool;
+      },
     },
     {
       provide: DB,

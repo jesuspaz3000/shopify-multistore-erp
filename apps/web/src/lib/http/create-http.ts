@@ -3,17 +3,30 @@ import { toApiError } from './errors';
 
 export type Http = ReturnType<typeof createHttp>;
 
+const RETRIES = 3;
+const RETRY_DELAY_MS = 700;
+/** La API no respondió porque no había conexión (reiniciando o cortada), no por tiempo de espera. */
+const CONNECTION_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ERR_NETWORK']);
+const isConnectionError = (error: unknown) => isAxiosError(error) && !error.response && CONNECTION_CODES.has(error.code ?? '');
+
 /**
  * Envuelve una instancia de axios con métodos tipados que devuelven directamente los datos
  * y lanzan siempre ApiError. Es el ÚNICO lugar con lógica de axios.
  */
 export function createHttp(instance: AxiosInstance) {
   const request = async <T>(config: AxiosRequestConfig): Promise<T> => {
-    try {
-      const { data } = await instance.request<T>(config);
-      return data;
-    } catch (error) {
-      throw toApiError(error);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { data } = await instance.request<T>(config);
+        return data;
+      } catch (error) {
+        // Lecturas: si la API está reiniciando (no acepta conexiones), se reintenta unas veces.
+        if (config.method === 'GET' && attempt <= RETRIES && isConnectionError(error)) {
+          await new Promise((resolve) => setTimeout(resolve, attempt * RETRY_DELAY_MS));
+          continue;
+        }
+        throw toApiError(error);
+      }
     }
   };
 
