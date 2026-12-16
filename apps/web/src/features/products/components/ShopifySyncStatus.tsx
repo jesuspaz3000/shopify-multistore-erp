@@ -1,6 +1,6 @@
 'use client';
 
-import type { ProductShopifySync, ShopifyPushStatus } from '@erp/contracts';
+import type { ProductShopifySync } from '@erp/contracts';
 import CloudDownloadIcon from '@mui/icons-material/CloudDownloadOutlined';
 import ReplayIcon from '@mui/icons-material/Replay';
 import Alert from '@mui/material/Alert';
@@ -10,22 +10,12 @@ import Stack from '@mui/material/Stack';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import { ApiError } from '@/lib/http';
 import { useUiStore } from '@/stores/UiStoreProvider';
+import { SHOPIFY_PUSH_LABELS, useRefreshWhile } from '@/features/shops/shopify-push';
 import { pullProductFromShopify, retryProductPush } from '../api/products.api';
-
-const LABELS: Record<ShopifyPushStatus, { label: string; color: 'success' | 'info' | 'error' | 'default'; help: string }> = {
-  done: { label: 'Al día', color: 'success', help: 'Shopify tiene los últimos cambios del producto' },
-  pending: { label: 'Enviando…', color: 'info', help: 'Los cambios se envían a Shopify en unos segundos' },
-  error: { label: 'Error', color: 'error', help: 'Shopify no aceptó los cambios' },
-  skipped: { label: 'No se envió', color: 'default', help: 'No se envió' },
-};
-
-/** Cada cuánto se vuelve a consultar mientras hay un envío en curso (y hasta cuántas veces). */
-const POLL_MS = 3000;
-const MAX_POLLS = 20;
 
 type Props = { tenant: string; productId: number; shops: ProductShopifySync[]; canWrite: boolean };
 
@@ -40,16 +30,7 @@ export default function ShopifySyncStatus({ tenant, productId, shops, canWrite }
   const pending = shops.some((s) => s.status === 'pending');
   const failed = shops.filter((s) => s.status === 'error');
 
-  // Mientras se envía, se refresca la ficha para mostrar el resultado sin recargar a mano.
-  useEffect(() => {
-    if (!pending) return;
-    let polls = 0;
-    const timer = setInterval(() => {
-      if (++polls > MAX_POLLS) return clearInterval(timer);
-      router.refresh();
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [pending, router]);
+  useRefreshWhile(pending);
 
   if (shops.length === 0) return null;
 
@@ -88,10 +69,10 @@ export default function ShopifySyncStatus({ tenant, productId, shops, canWrite }
           Shopify:
         </Typography>
         {shops.map((s) => {
-          const l = LABELS[s.status];
+          const l = SHOPIFY_PUSH_LABELS[s.status];
           return (
             <Stack key={s.shopId} direction="row" sx={{ alignItems: 'center' }}>
-              <Tooltip title={s.message ?? l.help}>
+              <Tooltip title={s.message ?? l.help('del producto')}>
                 <Chip size="small" variant={s.status === 'done' ? 'outlined' : 'filled'} color={l.color} label={`${s.shopName} · ${l.label}`} />
               </Tooltip>
               {canWrite && (

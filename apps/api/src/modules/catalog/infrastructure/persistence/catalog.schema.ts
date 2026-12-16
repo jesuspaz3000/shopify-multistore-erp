@@ -1,5 +1,6 @@
+import type { CollectionConditionField, CollectionMatchType, CollectionRelation, CollectionSortOrder, CollectionType, WeightUnit } from '@erp/contracts';
 import { sql } from 'drizzle-orm';
-import { boolean, index, integer, jsonb, numeric, pgTable, primaryKey, text, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, numeric, pgTable, primaryKey, text, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
 import { fk, id, timestamps, tsz } from '../../../../shared/database/columns.js';
 import { tenants } from '../../../identity/identity.schema.js';
 import { inventoryItems } from '../../../inventory/infrastructure/persistence/inventory.schema.js';
@@ -192,12 +193,11 @@ export const variantOptionValues = pgTable(
   (t) => [primaryKey({ columns: [t.variantId, t.optionValueId] })],
 );
 
-/** Manual: se eligen los productos. Automática (smart): Shopify agrega los productos que cumplen sus reglas. */
-export const COLLECTION_TYPES = ['MANUAL', 'SMART'] as const;
-export type CollectionType = (typeof COLLECTION_TYPES)[number];
-export type CollectionRuleSet = { appliedDisjunctively: boolean; rules: { column: string; relation: string; condition: string }[] };
-
-/** Colección MAESTRA de la empresa (cada tienda tiene su copia en Shopify, vinculada en shopify_resource_links). */
+/**
+ * Colección MAESTRA de la empresa (cada tienda tiene su copia en Shopify, vinculada en shopify_resource_links).
+ * Como en Shopify (2026-07+), sus productos son los que cumplen las condiciones (collection_rules) más los
+ * elegidos a mano (product_collections.selected). MANUAL = sin condiciones; SMART = con condiciones.
+ */
 export const collections = pgTable(
   'collections',
   {
@@ -208,8 +208,15 @@ export const collections = pgTable(
     title: varchar({ length: 255 }).notNull(),
     handle: varchar({ length: 255 }).notNull(),
     descriptionHtml: text(),
+    imageMediaId: fk().references(() => media.id, { onDelete: 'set null' }),
     type: varchar({ length: 10 }).notNull().default('MANUAL').$type<CollectionType>(),
-    ruleSet: jsonb().$type<CollectionRuleSet>(), // solo automáticas (tal como están en Shopify)
+    matchType: varchar({ length: 3 }).notNull().default('ALL').$type<CollectionMatchType>(), // cumplir todas (ALL) o cualquiera (ANY)
+    shopifyManaged: boolean().notNull().default(false), // usa algo que el ERP no edita (exclusiones, metacampos...): sus productos los decide Shopify
+    sortOrder: varchar({ length: 20 }).$type<CollectionSortOrder>(), // null = importada antes de existir el campo
+    seoTitle: varchar({ length: 255 }),
+    seoDescription: text(),
+    templateSuffix: varchar({ length: 100 }),
+    version: integer().notNull().default(1), // concurrencia optimista
     deletedAt: tsz(),
     ...timestamps,
   },
@@ -219,7 +226,29 @@ export const collections = pgTable(
   ],
 );
 
-/** Productos de cada colección (en las automáticas, los que Shopify incluyó en la última importación). */
+/** Condiciones de una colección (CollectionSourceInclusionCondition* de Shopify), en orden. */
+export const collectionRules = pgTable(
+  'collection_rules',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    collectionId: fk()
+      .notNull()
+      .references(() => collections.id, { onDelete: 'cascade' }),
+    position: integer().notNull(),
+    field: varchar({ length: 40 }).notNull().$type<CollectionConditionField>(), // PRODUCT_TAG, VARIANT_PRICE...
+    relation: varchar({ length: 20 }).notNull().$type<CollectionRelation>(),
+    values: text().array().notNull().default(sql`'{}'::text[]`),
+    valuesMatch: varchar({ length: 3 }).notNull().default('ANY').$type<CollectionMatchType>(), // varios valores: alguno o todos
+    unit: varchar({ length: 10 }).$type<WeightUnit>(), // solo peso
+    includeDescendants: boolean().notNull().default(true), // solo categoría: con sus subcategorías
+  },
+  (t) => [uniqueIndex('collection_rules_collection_position_uq').on(t.collectionId, t.position), index('collection_rules_tenant_field_idx').on(t.tenantId, t.field)],
+);
+
+/** Productos de cada colección: los elegidos a mano (selected) y los que cumplen sus condiciones. */
 export const productCollections = pgTable(
   'product_collections',
   {
@@ -232,6 +261,8 @@ export const productCollections = pgTable(
     collectionId: fk()
       .notNull()
       .references(() => collections.id, { onDelete: 'cascade' }),
+    selected: boolean().notNull().default(true), // elegido a mano (false = entró por las condiciones)
+    position: integer(), // orden manual (null = al final)
   },
   (t) => [primaryKey({ columns: [t.productId, t.collectionId] }), index('product_collections_collection_idx').on(t.collectionId)],
 );

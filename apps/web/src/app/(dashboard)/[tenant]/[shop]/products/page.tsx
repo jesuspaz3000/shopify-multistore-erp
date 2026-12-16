@@ -52,6 +52,7 @@ async function ProductsSection({ params, searchParams }: Pick<Props, 'params' | 
       status={query.status}
       filtered={!!query.q || !!query.status}
       canWrite={can(membership, 'catalog:write')}
+      syncShops={can(membership, 'catalog:write') ? shops.filter((s) => s.connected && (shop === 'all' || s.handle === shop)) : []}
     />
   );
 }

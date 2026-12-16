@@ -148,6 +148,20 @@
       "when": 1796739576204,
       "tag": "0020_shopify_sync_states",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797126126279,
+      "tag": "0021_collections_rules",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797126128236,
+      "tag": "0022_collections_drop_rule_set",
+      "breakpoints": true
     }
   ]
 }

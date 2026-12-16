@@ -1,12 +1,13 @@
 import { Body, Controller, Delete, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { type ConnectShopifyData, connectShopifySchema, type ShopifyImportResponse, type ShopifyProductPullResponse, type ShopResponse } from '@erp/contracts';
+import { type ConnectShopifyData, connectShopifySchema, type ShopifyImportResponse, type ShopifyLastSync, type ShopifyProductPullResponse, type ShopResponse } from '@erp/contracts';
 import { z } from 'zod';
 import { CurrentAuth } from '../../shared/http/current-auth.decorator.js';
 import type { AuthContext, TenantContext } from '../../shared/http/request-context.js';
 import { CurrentTenant, RequirePermission } from '../../shared/tenancy/current-tenant.decorator.js';
 import { TenantGuard } from '../identity/index.js';
 import { ShopifyImportService } from './import/shopify-import.service.js';
+import { ShopifyPollService } from './poll/shopify-poll.service.js';
 import { ShopifyConnectionService } from './shopify-connection.service.js';
 
 const shopIdSchema = z.coerce.number().int().positive();
@@ -19,6 +20,7 @@ export class ShopifyController {
   constructor(
     private readonly connection: ShopifyConnectionService,
     private readonly importer: ShopifyImportService,
+    private readonly poller: ShopifyPollService,
   ) {}
 
   @Post('connect')
@@ -54,6 +56,14 @@ export class ShopifyController {
     @Param('shopId', { schema: shopIdSchema }) shopId: number,
   ): Promise<ShopifyImportResponse> {
     return this.importer.importShop(tenant, auth.user.id, shopId);
+  }
+
+  @Post(':shopId/shopify/sync')
+  @HttpCode(200)
+  @RequirePermission('catalog:write')
+  @ApiOperation({ summary: 'Sincronizar ya: trae los productos, colecciones y stock que cambiaron en Shopify (sin esperar la revisión periódica)' })
+  sync(@CurrentTenant() tenant: TenantContext, @Param('shopId', { schema: shopIdSchema }) shopId: number): Promise<ShopifyLastSync> {
+    return this.poller.syncNow(tenant, shopId);
   }
 
   @Post(':shopId/shopify/products/:productId/pull')

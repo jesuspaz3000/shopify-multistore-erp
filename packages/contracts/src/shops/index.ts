@@ -162,4 +162,8 @@ export type ShopifyLastSync = {
 };
 
 /** Opción liviana de tienda para selectores (sin paginar). */
-export type ShopOptionResponse = { id: number; handle: string; name: string };
+/**
+ * `connected`: conectada a Shopify (se le pueden enviar productos y colecciones).
+ * `domain`: dominio público de la tienda (el principal o el .myshopify.com), para mostrar URLs.
+ */
+export type ShopOptionResponse = { id: number; handle: string; name: string; connected: boolean; domain: string | null };

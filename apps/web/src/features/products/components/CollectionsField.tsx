@@ -27,7 +27,7 @@ type Props = {
 
 /**
  * Colecciones del producto (como en Shopify): se eligen las manuales o se crea una escribiendo su nombre.
- * Las automáticas se muestran pero no se quitan: Shopify incluye el producto según sus reglas.
+ * Las automáticas se muestran pero no se quitan: el producto entra según sus condiciones.
  */
 export default function CollectionsField({ tenant, options, value, onChange, disabled, error }: Props) {
   const [created, setCreated] = useState<CollectionOption[]>([]);
@@ -84,7 +84,7 @@ export default function CollectionsField({ tenant, options, value, onChange, dis
           const { key, onDelete, ...itemProps } = getItemProps({ index: i });
           if ('create' in c) return null;
           return isSmart(c) ? (
-            <Tooltip key={key} title="Colección automática: Shopify incluye el producto según sus reglas">
+            <Tooltip key={key} title="Colección automática: el producto entra según sus condiciones">
               <Chip size="small" variant="outlined" label={`${c.title} · automática`} {...itemProps} />
             </Tooltip>
           ) : (

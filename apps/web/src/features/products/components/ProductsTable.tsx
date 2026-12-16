@@ -27,6 +27,7 @@ import { useUiStore } from '@/stores/UiStoreProvider';
 import { mediaSrc } from '../api/media.api';
 import { bulkProducts } from '../api/products.api';
 import { PRODUCT_STATUS_LABELS, priceRange } from '../product-labels';
+import ShopifySyncButton from '@/features/shops/components/ShopifySyncButton';
 import ExportProductsDialog from './ExportProductsDialog';
 
 type Props = {
@@ -43,6 +44,8 @@ type Props = {
   /** Hay algún filtro activo (búsqueda o estado). */
   filtered: boolean;
   canWrite: boolean;
+  /** Tiendas conectadas que el botón "Sincronizar" revisa (vacío = sin botón). */
+  syncShops: { id: number; name: string }[];
 };
 
 const TABS: { value: ProductStatus | ''; label: string }[] = [
@@ -79,7 +82,7 @@ function InventoryText({ product }: { product: ProductListItem }) {
 }
 
 /** Catálogo maestro: pestañas por estado, búsqueda, selección y acciones en bloque. */
-export default function ProductsTable({ tenant, basePath, page, shopName, shop, searchQuery, status, filtered, canWrite }: Props) {
+export default function ProductsTable({ tenant, basePath, page, shopName, shop, searchQuery, status, filtered, canWrite, syncShops }: Props) {
   const router = useRouter();
   const notify = useUiStore((s) => s.notify);
   const { setParams } = useTableParams();
@@ -172,8 +175,8 @@ export default function ProductsTable({ tenant, basePath, page, shopName, shop, 
 
   return (
     <Stack spacing={2}>
-      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 2 }}>
-        <Box>
+      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
+        <Box sx={{ flex: '1 1 260px' }}>
           <Typography variant="h5" component="h1" sx={{ fontWeight: 600 }}>
             Productos
           </Typography>
@@ -181,7 +184,8 @@ export default function ProductsTable({ tenant, basePath, page, shopName, shop, 
             {shopName ? `De la tienda ${shopName}` : 'Catálogo de todas tus tiendas. Elige una tienda arriba para ver solo las suyas.'}
           </Typography>
         </Box>
-        <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+        <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
+          <ShopifySyncButton tenant={tenant} shops={syncShops} />
           {!noneAtAll && (
             <Button variant="outlined" color="inherit" startIcon={<FileUploadOutlinedIcon />} onClick={() => setExporting(true)}>
               Exportar

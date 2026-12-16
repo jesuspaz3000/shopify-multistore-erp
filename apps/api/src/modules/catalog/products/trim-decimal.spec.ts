@@ -1,4 +1,4 @@
-import { trimDecimal } from './products.service.js';
+import { trimDecimal } from './trim-decimal.js';
 
 describe('trimDecimal', () => {
   it('muestra montos con 2 decimales o sin decimales si es entero', () => {

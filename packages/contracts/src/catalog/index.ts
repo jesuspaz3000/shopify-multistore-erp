@@ -385,16 +385,215 @@ export type VariantResponse = {
 
 // ---------- Colecciones ----------
 
-/** Manual: se eligen los productos. Automática: Shopify incluye los que cumplen sus reglas. */
+/** Manual: solo productos elegidos. Automática: además (o solo) los que cumplen sus condiciones. */
 export const COLLECTION_TYPES = ['MANUAL', 'SMART'] as const;
 export type CollectionType = (typeof COLLECTION_TYPES)[number];
 export type CollectionOption = { id: number; title: string; handle: string; type: CollectionType };
 
-/** Crear una colección manual desde la ficha del producto. */
-export const collectionCreateSchema = z.object({
+/** Orden de los productos en la tienda (CollectionSortOrder de Shopify). */
+export const COLLECTION_SORT_ORDERS = ['BEST_SELLING', 'MOST_RELEVANT', 'ALPHA_ASC', 'ALPHA_DESC', 'PRICE_ASC', 'PRICE_DESC', 'CREATED_DESC', 'CREATED', 'MANUAL'] as const;
+export type CollectionSortOrder = (typeof COLLECTION_SORT_ORDERS)[number];
+
+export const COLLECTION_MATCH_TYPES = ['ALL', 'ANY'] as const;
+export type CollectionMatchType = (typeof COLLECTION_MATCH_TYPES)[number];
+
+export const COLLECTION_RELATIONS = [
+  'EQUALS',
+  'NOT_EQUALS',
+  'CONTAINS',
+  'DOES_NOT_CONTAIN',
+  'STARTS_WITH',
+  'ENDS_WITH',
+  'GREATER_THAN',
+  'LESS_THAN',
+  'IS_SET',
+  'IS_NOT_SET',
+] as const;
+export type CollectionRelation = (typeof COLLECTION_RELATIONS)[number];
+
+const TEXT_RELATIONS = ['EQUALS', 'NOT_EQUALS', 'CONTAINS', 'DOES_NOT_CONTAIN', 'STARTS_WITH', 'ENDS_WITH'] as const;
+
+/**
+ * Condiciones que el ERP sabe evaluar y enviar (modelo de fuentes de Shopify, Admin API 2026-07+). `kind` = qué
+ * valor lleva; los de texto, etiqueta, categoría y estado admiten varios valores, el resto uno.
+ */
+export const COLLECTION_CONDITIONS = {
+  PRODUCT_TAG: { kind: 'text', relations: ['EQUALS', 'NOT_EQUALS'] },
+  PRODUCT_TITLE: { kind: 'text', relations: TEXT_RELATIONS },
+  PRODUCT_TYPE: { kind: 'text', relations: TEXT_RELATIONS },
+  PRODUCT_VENDOR: { kind: 'text', relations: TEXT_RELATIONS },
+  PRODUCT_CATEGORY: { kind: 'category', relations: ['EQUALS', 'NOT_EQUALS'] },
+  PRODUCT_STATUS: { kind: 'status', relations: ['EQUALS', 'NOT_EQUALS'] },
+  VARIANT_TITLE: { kind: 'text', relations: TEXT_RELATIONS },
+  VARIANT_PRICE: { kind: 'money', relations: ['EQUALS', 'NOT_EQUALS', 'GREATER_THAN', 'LESS_THAN'] },
+  VARIANT_COMPARE_AT_PRICE: { kind: 'money', relations: ['EQUALS', 'NOT_EQUALS', 'GREATER_THAN', 'LESS_THAN', 'IS_SET', 'IS_NOT_SET'] },
+  VARIANT_INVENTORY: { kind: 'integer', relations: ['EQUALS', 'GREATER_THAN', 'LESS_THAN'] },
+  VARIANT_WEIGHT: { kind: 'weight', relations: ['EQUALS', 'NOT_EQUALS', 'GREATER_THAN', 'LESS_THAN'] },
+} as const satisfies Record<string, { kind: 'text' | 'category' | 'status' | 'money' | 'integer' | 'weight'; relations: readonly CollectionRelation[] }>;
+export type CollectionConditionField = keyof typeof COLLECTION_CONDITIONS;
+export const COLLECTION_CONDITION_FIELDS = Object.keys(COLLECTION_CONDITIONS) as [CollectionConditionField, ...CollectionConditionField[]];
+
+const MULTI_VALUE_KINDS: readonly string[] = ['text', 'category', 'status'];
+/** ¿La condición admite varios valores? */
+export const isMultiValueCondition = (field: CollectionConditionField) => MULTI_VALUE_KINDS.includes(COLLECTION_CONDITIONS[field].kind);
+/** "tiene / no tiene precio de comparación": sin valor. */
+export const isValuelessRelation = (relation: CollectionRelation) => relation === 'IS_SET' || relation === 'IS_NOT_SET';
+/** Con varios valores: "es A o B" (cualquiera), "no es A ni B" (todos). */
+export const defaultValuesMatch = (relation: CollectionRelation): CollectionMatchType =>
+  relation === 'NOT_EQUALS' || relation === 'DOES_NOT_CONTAIN' ? 'ALL' : 'ANY';
+
+export const MAX_COLLECTION_CONDITIONS = 60;
+export const MAX_COLLECTION_PRODUCTS = 5000;
+
+export const collectionConditionSchema = z
+  .object({
+    field: z.enum(COLLECTION_CONDITION_FIELDS, 'Condición inválida'),
+    relation: z.enum(COLLECTION_RELATIONS, 'Comparación inválida'),
+    values: z
+      .array(z.string().trim().min(1, 'Escribe un valor').max(255))
+      .max(100, 'Máximo 100 valores')
+      .default([])
+      .transform((list) => [...new Map(list.map((v) => [v.toLowerCase(), v])).values()]),
+    /** Varios valores: cumplir alguno (ANY) o todos (ALL). */
+    valuesMatch: z.enum(COLLECTION_MATCH_TYPES).optional(),
+    /** Solo peso. */
+    unit: z.enum(WEIGHT_UNITS).nullish().transform((v) => v ?? null),
+    /** Solo categoría: incluir sus subcategorías. */
+    includeDescendants: z.boolean().default(true),
+  })
+  .superRefine((c, ctx) => {
+    const fail = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+    const { kind, relations } = COLLECTION_CONDITIONS[c.field];
+    if (!(relations as readonly string[]).includes(c.relation)) return fail('relation', 'Esa comparación no aplica a esta condición');
+    if (isValuelessRelation(c.relation)) return c.values.length > 0 ? fail('values', 'Esta condición no lleva valor') : undefined;
+    if (c.values.length === 0) return fail('values', 'Escribe un valor');
+    if (!isMultiValueCondition(c.field) && c.values.length > 1) return fail('values', 'Esta condición lleva un solo valor');
+    const [value] = c.values;
+    if (kind === 'money' && !/^\d{1,14}(\.\d{1,4})?$/.test(value)) fail('values', 'Monto inválido (ej. 19.90)');
+    if (kind === 'integer' && !/^-?\d{1,9}$/.test(value)) fail('values', 'Escribe un número entero');
+    if (kind === 'weight') {
+      if (!/^\d{1,8}(\.\d{1,4})?$/.test(value)) fail('values', 'Peso inválido (ej. 0.5)');
+      if (!c.unit) fail('unit', 'Elige la unidad');
+    }
+    if (kind === 'status' && c.values.some((v) => !(PRODUCT_STATUSES as readonly string[]).includes(v))) fail('values', 'Estado inválido');
+    if (kind === 'category' && c.values.some((v) => !/^gid:\/\/shopify\/TaxonomyCategory\/[a-z]{2}(-\d+)*$/.test(v))) fail('values', 'Categoría inválida');
+  })
+  .transform((c) => ({ ...c, valuesMatch: c.valuesMatch ?? defaultValuesMatch(c.relation) }));
+export type CollectionConditionInput = z.input<typeof collectionConditionSchema>;
+export type CollectionCondition = z.output<typeof collectionConditionSchema>;
+
+/** Quién entra en la colección: los que cumplen las condiciones + los elegidos a mano (como en Shopify). */
+const collectionMembership = {
+  /** Cumplir todas las condiciones o cualquiera. */
+  matchType: z.enum(COLLECTION_MATCH_TYPES).default('ALL'),
+  conditions: z.array(collectionConditionSchema).max(MAX_COLLECTION_CONDITIONS, `Máximo ${MAX_COLLECTION_CONDITIONS} condiciones`).default([]),
+  /** Productos elegidos a mano, en orden. */
+  productIds: z
+    .array(z.number().int().positive())
+    .max(MAX_COLLECTION_PRODUCTS, `Máximo ${MAX_COLLECTION_PRODUCTS} productos elegidos a mano`)
+    .default([])
+    .transform((ids) => [...new Set(ids)]),
+  sortOrder: z.enum(COLLECTION_SORT_ORDERS).default('BEST_SELLING'),
+};
+
+/** Crear o guardar una colección. Con solo `title` se crea una manual vacía (desde la ficha del producto). */
+export const collectionInputSchema = z.object({
   title: z.string().trim().min(1, 'Escribe el nombre de la colección').max(255),
+  description: nullableText(50_000),
+  imageId: z.number().int().positive().nullish().transform((v) => v ?? null),
+  ...collectionMembership,
+  seoTitle: nullableText(70),
+  seoDescription: nullableText(160),
+  handle: z
+    .union([z.literal(''), productHandleSchema])
+    .nullish()
+    .transform((value) => (value ? value : null)),
+  /** Tiendas Shopify donde crearla (las que ya la tienen se conservan aunque no se envíen). */
+  shopIds: z
+    .array(z.number().int().positive())
+    .max(100)
+    .default([])
+    .transform((ids) => [...new Set(ids)]),
+  version: z.number().int().positive().optional(),
 });
-export type CollectionCreateInput = z.input<typeof collectionCreateSchema>;
+export type CollectionInput = z.input<typeof collectionInputSchema>;
+export type CollectionData = z.output<typeof collectionInputSchema>;
+
+/** Vista previa: qué productos entrarían con esas condiciones y productos (sin guardar). */
+export const collectionPreviewSchema = z.object({
+  ...collectionMembership,
+  page: z.number().int().min(1).default(1),
+  pageSize: z.number().int().min(1).max(100).default(24),
+});
+export type CollectionPreviewInput = z.input<typeof collectionPreviewSchema>;
+export type CollectionPreviewData = z.output<typeof collectionPreviewSchema>;
+
+export const collectionsQuerySchema = paginationQuerySchema.extend({
+  type: z.enum(COLLECTION_TYPES).optional().catch(undefined),
+  shop: productsQuerySchema.shape.shop,
+});
+export type CollectionsQuery = z.output<typeof collectionsQuerySchema>;
+
+export const collectionBulkDeleteSchema = z.object({
+  ids: z
+    .array(z.number().int().positive())
+    .min(1, 'Selecciona al menos una colección')
+    .max(250, 'Máximo 250 colecciones por acción')
+    .transform((ids) => [...new Set(ids)]),
+});
+
+/** Tienda donde está (o se está creando) la colección y el estado de su envío. */
+export type CollectionShopSync = ProductShopifySync;
+
+type CollectionRules = {
+  matchType: CollectionMatchType;
+  conditions: CollectionCondition[];
+  /** Nombre de las categorías usadas en las condiciones (GID -> nombre). */
+  categoryNames: Record<string, string>;
+  /**
+   * Usa algo que el ERP aún no edita (exclusiones, subcolecciones, metacampos, variantes sueltas): sus
+   * productos los decide Shopify y aquí solo se ven.
+   */
+  shopifyManaged: boolean;
+};
+
+export type CollectionListItem = CollectionOption &
+  CollectionRules & {
+    imageUrl: string | null;
+    productsCount: number;
+    shops: { id: number; name: string }[];
+    /** Moneda de los montos de las condiciones. */
+    currency: string;
+    updatedAt: string;
+  };
+
+export type CollectionResponse = CollectionOption &
+  CollectionRules & {
+    description: string | null;
+    image: MediaResponse | null;
+    sortOrder: CollectionSortOrder;
+    productIds: number[];
+    productsCount: number;
+    seoTitle: string | null;
+    seoDescription: string | null;
+    shopify: CollectionShopSync[];
+    currency: string;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+  };
+
+/** Producto de una colección (cuadrícula "Artículos de la colección"). `selected` = elegido a mano. */
+export type CollectionProduct = {
+  id: number;
+  title: string;
+  status: ProductStatus;
+  imageUrl: string | null;
+  minPrice: string | null;
+  maxPrice: string | null;
+  currency: string;
+  selected: boolean;
+};
 
 /** Sincronización del producto con una tienda: "done" también cuando llegó de Shopify y no se cambió. */
 export type ProductShopifySync = { shopId: number; shopName: string; status: ShopifyPushStatus; message: string | null; pushedAt: string | null };

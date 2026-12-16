@@ -80,6 +80,39 @@ export const shopifyProductPushes = pgTable(
   ],
 );
 
+/**
+ * Cola de envíos de colecciones ERP -> Shopify: mismo funcionamiento que la de productos (una fila por tienda y
+ * colección; se envía el estado ACTUAL). Una colección eliminada en el ERP también se elimina en la tienda.
+ */
+export const shopifyCollectionPushes = pgTable(
+  'shopify_collection_pushes',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    shopId: fk()
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    collectionId: fk().notNull(),
+    revision: integer().notNull().default(1),
+    claimedRevision: integer(),
+    status: varchar({ length: 20 }).notNull().default('pending').$type<StockPushStatus>(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: tsz().notNull().defaultNow(),
+    lockedAt: tsz(),
+    lastError: text(),
+    imageMediaId: fk(), // última imagen subida a la tienda (no se vuelve a subir la misma)
+    pushedAt: tsz(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('shopify_collection_pushes_shop_collection_uq').on(t.shopId, t.collectionId),
+    index('shopify_collection_pushes_due_idx').on(t.status, t.nextAttemptAt),
+    index('shopify_collection_pushes_tenant_collection_idx').on(t.tenantId, t.collectionId),
+  ],
+);
+
 /** Resultado de una revisión de cambios en Shopify (lo que se trajo al ERP). */
 export type ShopifyPollResult = { products: number; collections: number; stock: number; failed: number };
 

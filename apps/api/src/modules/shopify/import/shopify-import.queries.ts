@@ -124,42 +124,6 @@ export type ShopifyLocationNode = {
   };
 };
 
-/** Colecciones de la tienda (manuales y automáticas: ruleSet != null). */
-export const COLLECTIONS_QUERY = /* GraphQL */ `
-  query ImportCollections($after: String, $query: String) {
-    collections(first: 100, after: $after, query: $query) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        id
-        title
-        handle
-        descriptionHtml
-        ruleSet { appliedDisjunctively rules { column relation condition } }
-      }
-    }
-  }
-`;
-
-/** Productos de una colección (paginado). */
-export const COLLECTION_PRODUCTS_QUERY = /* GraphQL */ `
-  query ImportCollectionProducts($id: ID!, $after: String) {
-    collection(id: $id) {
-      products(first: 250, after: $after) {
-        pageInfo { hasNextPage endCursor }
-        nodes { id }
-      }
-    }
-  }
-`;
-
-export type ShopifyCollectionNode = {
-  id: string;
-  title: string;
-  handle: string;
-  descriptionHtml: string;
-  ruleSet: { appliedDisjunctively: boolean; rules: { column: string; relation: string; condition: string }[] } | null;
-};
-
 /** De un producto: sus colecciones y el stock de cada variante por ubicación ("Traer de Shopify"). */
 export const PRODUCT_EXTRAS_QUERY = /* GraphQL */ `
   query ImportProductExtras($id: ID!, $after: String) {

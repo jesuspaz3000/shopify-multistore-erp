@@ -1,8 +1,12 @@
-import { HttpException, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { ConflictException, HttpException, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { ShopifyLastSync } from '@erp/contracts';
+import type { TenantContext } from '../../../shared/http/request-context.js';
+import { ShopsService } from '../../shops/index.js';
 import type { Env } from '../../../config/env.schema.js';
 import { ShopifyImportRepository } from '../import/shopify-import.repository.js';
 import { ShopifyImportService } from '../import/shopify-import.service.js';
+import type { ShopifyPollResult } from '../../sync/infrastructure/persistence/sync.schema.js';
 
 /** Margen al buscar cambios: relojes distintos (Shopify / ERP) no hacen perder nada; reprocesar no duplica. */
 const OVERLAP_MS = 2 * 60_000;
@@ -21,6 +25,7 @@ export class ShopifyPollService implements OnApplicationBootstrap, OnModuleDestr
   constructor(
     private readonly importer: ShopifyImportService,
     private readonly repo: ShopifyImportRepository,
+    private readonly shops: ShopsService,
     config: ConfigService<Env, true>,
   ) {
     this.every = config.get('SHOPIFY_POLL_INTERVAL_MS', { infer: true });
@@ -64,19 +69,38 @@ export class ShopifyPollService implements OnApplicationBootstrap, OnModuleDestr
     return true;
   }
 
-  private async poll({ tenantId, shopId, cursorAt }: { tenantId: number; shopId: number; cursorAt: Date | null }) {
+  /**
+   * Botón "Sincronizar con Shopify": trae ya lo que cambió en la tienda (lo mismo que la revisión
+   * periódica) y devuelve qué se trajo o el error.
+   */
+  async syncNow(tenant: TenantContext, shopId: number): Promise<ShopifyLastSync> {
+    const shop = await this.shops.findAccessible(tenant, shopId);
+    if (shop.status !== 'installed') throw new ConflictException('La tienda no está conectada a Shopify');
+    const claimed = await this.repo.claimShopPoll(shopId);
+    if (!claimed) throw new ConflictException('Esta tienda ya se está sincronizando: intenta en unos segundos');
+    const outcome = await this.poll(claimed);
+    return { at: new Date().toISOString(), result: 'result' in outcome ? outcome.result : null, error: 'error' in outcome ? outcome.error : null };
+  }
+
+  private async poll({ tenantId, shopId, cursorAt }: { tenantId: number; shopId: number; cursorAt: Date | null }): Promise<{ result: ShopifyPollResult } | { error: string }> {
     const startedAt = new Date();
     try {
       // Importada antes de existir la sincronización: desde el último dato traído (o desde ahora).
       const since = cursorAt ?? (await this.repo.lastSyncedAt(shopId)) ?? startedAt;
       const result = await this.importer.pollShop(tenantId, shopId, new Date(since.getTime() - (cursorAt ? 0 : OVERLAP_MS)));
-      if (!result) return await this.repo.finishPoll(shopId, { error: 'La tienda se estaba importando: se revisará en la próxima vuelta' });
+      if (!result) {
+        const error = 'La tienda se está importando: se revisará al terminar';
+        await this.repo.finishPoll(shopId, { error });
+        return { error };
+      }
       await this.repo.finishPoll(shopId, { cursorAt: new Date(startedAt.getTime() - OVERLAP_MS), result });
+      return { result };
     } catch (error) {
       // Tienda desconectada, Shopify caído o limitando, red: el cursor no avanza (se reintenta todo).
       const message = error instanceof HttpException || error instanceof Error ? error.message : 'Error desconocido';
       if (!(error instanceof HttpException)) this.logger.error(`Sincronización de la tienda ${shopId} falló`, error instanceof Error ? error.stack : error);
       await this.repo.finishPoll(shopId, { error: message });
+      return { error: message };
     }
   }
 }

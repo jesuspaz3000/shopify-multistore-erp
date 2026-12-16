@@ -19,16 +19,15 @@ import Grid from '@mui/material/Grid';
 import IconButton from '@mui/material/IconButton';
 import MenuItem from '@mui/material/MenuItem';
 import Paper from '@mui/material/Paper';
-import Slide from '@mui/material/Slide';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { useRouter } from 'next/navigation';
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import ConfirmDialog from '@/components/ui/ConfirmDialog';
 import RichTextEditor from '@/components/ui/RichTextEditor';
-import { DRAWER_WIDTH } from '@/components/layout/layout-sizes';
 import Link from '@/components/ui/Link';
+import UnsavedChangesBar from '@/components/ui/UnsavedChangesBar';
 import { ApiError } from '@/lib/http';
 import { useUiStore } from '@/stores/UiStoreProvider';
 import { createProduct, deleteProduct, updateProduct } from '../api/products.api';
@@ -95,13 +94,6 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
   const [baseline, setBaseline] = useState(() => snapshot(initialState(product)));
   const dirty = snapshot(state) !== baseline;
 
-  // Como en Shopify: salir de la página (recargar, cerrar) con cambios sin guardar pide confirmación.
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
   const notify = useUiStore((s) => s.notify);
   const disabled = !canWrite;
 
@@ -208,78 +200,12 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
 
   return (
     <Box component="form" onSubmit={save} noValidate sx={{ maxWidth: 1100, mx: 'auto' }}>
-      {/*
-        Aviso de cambios sin guardar (como en Shopify): píldora fija (respecto a la ventana, no ocupa espacio).
-        En escritorio va dentro de la barra superior, centrada en sus 64 px; en pantallas chicas la barra ya
-        está llena (menú y tienda), así que va justo debajo.
-      */}
-      <Box
-        sx={(t) => ({
-          position: 'fixed',
-          top: { xs: 64, sm: 72, md: 12 },
-          left: { xs: 0, md: DRAWER_WIDTH },
-          right: 0,
-          zIndex: t.zIndex.appBar + 1,
-          display: 'flex',
-          justifyContent: 'center',
-          px: 2,
-          pointerEvents: 'none', // solo la píldora recibe clics, no la franja vacía a sus lados
-        })}
-      >
-        <Slide in={canWrite && dirty} direction="down" mountOnEnter unmountOnExit>
-          <Paper
-            elevation={8}
-            role="region"
-            aria-label="Cambios sin guardar"
-            // Colores opacos e invertidos respecto al tema.
-            sx={(t) => ({
-              pointerEvents: 'auto',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 0.75,
-              py: 0.5,
-              pl: 2,
-              pr: 0.5,
-              borderRadius: 999,
-              bgcolor: 'grey.900',
-              color: 'common.white',
-              '& .MuiButton-root': { borderRadius: 999, textTransform: 'none', fontWeight: 600, px: 1.75, boxShadow: 'none' },
-              ...t.applyStyles('dark', { bgcolor: 'grey.100', color: 'grey.900' }),
-            })}
-          >
-            <Typography variant="body2" sx={{ fontWeight: 500, mr: 0.75, whiteSpace: 'nowrap' }}>
-              {product ? 'Cambios sin guardar' : 'Producto sin guardar'}
-            </Typography>
-            <Button
-              size="small"
-              onClick={product ? discard : () => router.push(basePath)}
-              disabled={saving}
-              sx={(t) => ({
-                bgcolor: 'grey.800',
-                color: 'common.white',
-                '&:hover': { bgcolor: 'grey.700' },
-                ...t.applyStyles('dark', { bgcolor: 'grey.300', color: 'grey.900', '&:hover': { bgcolor: 'grey.400' } }),
-              })}
-            >
-              Descartar
-            </Button>
-            <Button
-              size="small"
-              type="submit"
-              variant="contained"
-              loading={saving}
-              sx={(t) => ({
-                bgcolor: 'common.white',
-                color: 'grey.900',
-                '&:hover': { bgcolor: 'grey.200', boxShadow: 'none' },
-                ...t.applyStyles('dark', { bgcolor: 'grey.900', color: 'common.white', '&:hover': { bgcolor: 'grey.800' } }),
-              })}
-            >
-              Guardar
-            </Button>
-          </Paper>
-        </Slide>
-      </Box>
+      <UnsavedChangesBar
+        open={canWrite && dirty}
+        label={product ? 'Cambios sin guardar' : 'Producto sin guardar'}
+        saving={saving}
+        onDiscard={product ? discard : () => router.push(basePath)}
+      />
 
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 2 }}>
         <IconButton component={Link} href={basePath} aria-label="Volver a productos">
@@ -407,6 +333,7 @@ export default function ProductForm({ basePath, tenant, product, currency, canWr
 
             <Section>
               <SeoSection
+                kind="products"
                 title={state.title}
                 description={state.description}
                 seoTitle={state.seoTitle}

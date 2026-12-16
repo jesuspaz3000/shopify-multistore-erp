@@ -1,5 +1,7 @@
 import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import {
+  COLLECTION_SORT_ORDERS,
+  type CollectionSortOrder,
   MAX_IMPORT_WARNINGS,
   MEDIA_MAX_BYTES,
   type ProductResponse,
@@ -13,14 +15,23 @@ import { AuditService } from '../../audit/audit.service.js';
 import { MediaService } from '../../catalog/media/media.service.js';
 import type { ShopifyPollResult } from '../../sync/infrastructure/persistence/sync.schema.js';
 import { HANDLE_TAKEN, ProductsService } from '../../catalog/products/products.service.js';
+import { CollectionsService } from '../../catalog/collections/collections.service.js';
+import { sanitizeDescription } from '../../catalog/products/sanitize-description.js';
 import { TaxonomyService } from '../../catalog/taxonomy/taxonomy.service.js';
 import { nextAvailableSlug, slugify } from '../../identity/slug.js';
 import { StockService } from '../../inventory/stock/stock.service.js';
 import { ShopsService } from '../../shops/shops.service.js';
+import { type ParsedSources, parseSources } from '../collections/collection-source.mapper.js';
+import {
+  COLLECTION_IDS_QUERY,
+  COLLECTION_PRODUCTS_QUERY,
+  COLLECTION_QUERY,
+  type ProductIdPage,
+  type ShopifyCollection,
+  SOURCE_SELECTIONS_QUERY,
+} from '../collections/shopify-collection.queries.js';
 import { ShopifyConnectionService } from '../shopify-connection.service.js';
 import {
-  COLLECTION_PRODUCTS_QUERY,
-  COLLECTIONS_QUERY,
   LOCATION_LEVELS_QUERY,
   LOCATIONS_QUERY,
   type PageInfo,
@@ -28,7 +39,6 @@ import {
   PRODUCT_IDS_QUERY,
   PRODUCT_QUERY,
   type ProductExtrasPayload,
-  type ShopifyCollectionNode,
   type ShopifyLocationNode,
   updatedSince,
 } from './shopify-import.queries.js';
@@ -67,6 +77,7 @@ export class ShopifyImportService {
     private readonly repo: ShopifyImportRepository,
     private readonly audit: AuditService,
     private readonly taxonomy: TaxonomyService,
+    private readonly collections: CollectionsService,
   ) {}
 
   async importShop(tenant: TenantContext, userId: number | null, shopId: number): Promise<ShopifyImportResponse> {
@@ -162,7 +173,9 @@ export class ShopifyImportService {
       for (const { gid, productId } of products.imported) {
         await this.importProductExtras(tenant, null, shopId, gid, productId, { stock: false });
       }
-      const collections = await this.importCollections(tenant, null, shopId, since);
+      const incomplete = await this.repo.hasIncompleteCollections(shopId);
+      const collections = await this.importCollections(tenant, null, shopId, incomplete ? undefined : since);
+      if (incomplete) await this.repo.markCollectionsRead(shopId);
       const locationIds = await this.repo.linkedLocations(tenantId, shopId);
       const stock = await this.importStock(tenant, null, shopId, locationIds, since);
       return { products: products.created + products.updated, collections: collections.created + collections.updated, stock, failed: products.failed };
@@ -470,8 +483,8 @@ export class ShopifyImportService {
 
   /**
    * Cada colección de la tienda queda emparejada con una del ERP (la ya vinculada, una con la misma URL
-   * aún sin vincular, o una nueva) y con exactamente los productos que tiene en Shopify. Las automáticas
-   * se guardan con sus reglas (en el ERP no se eligen a mano).
+   * aún sin vincular, o una nueva), con sus datos, condiciones y exactamente los productos que tiene en
+   * Shopify. Las que tienen cambios del ERP sin enviar (o se eliminaron en el ERP) se dejan como están.
    */
   private async importCollections(
     tenant: TenantContext,
@@ -480,34 +493,53 @@ export class ShopifyImportService {
     since?: Date,
   ): Promise<ShopifyImportResponse['collections']> {
     const query = { query: since ? updatedSince(since) : null };
-    const nodes = await this.paginate<ShopifyCollectionNode>(tenant, shopId, COLLECTIONS_QUERY, query, (d) => (d as { collections: Page<ShopifyCollectionNode> }).collections);
+    const nodes = await this.paginate<{ id: string; updatedAt: string }>(
+      tenant,
+      shopId,
+      COLLECTION_IDS_QUERY,
+      query,
+      (d) => (d as { collections: Page<{ id: string; updatedAt: string }> }).collections,
+    );
     const links = await this.repo.links(shopId, 'COLLECTION', nodes.map((n) => n.id));
     const active = await this.repo.activeCollectionIds(tenant.tenantId, [...links.values()].map((l) => l.erpId));
+    const unsent = await this.repo.collectionsWithPendingPush(shopId);
     const counts = { total: nodes.length, created: 0, updated: 0 };
 
-    for (const node of nodes) {
-      const productGids = await this.paginate<{ id: string }>(
-        tenant,
-        shopId,
-        COLLECTION_PRODUCTS_QUERY,
-        { id: node.id },
-        (d) => (d as { collection: { products: Page<{ id: string }> } | null }).collection?.products ?? EMPTY_PAGE,
-      );
-      const productLinks = await this.repo.links(shopId, 'PRODUCT', productGids.map((p) => p.id));
-      const productIds = await this.repo.activeProductCategories(tenant.tenantId, [...productLinks.values()].map((l) => l.erpId));
+    for (const { id: gid, updatedAt } of nodes) {
+      const linked = links.get(gid);
+      if (linked && unsent.has(linked.erpId)) continue;
+      // Revisión periódica: es el mismo cambio que envió el ERP (Shopify puede seguir calculando sus productos).
+      if (since && linked?.shopifyUpdatedAt && linked.shopifyUpdatedAt >= new Date(updatedAt)) continue;
+      const { collection: node } = await this.connection.graphql<{ collection: ShopifyCollection | null }>(tenant.tenantId, shopId, COLLECTION_QUERY, { id: gid });
+      if (!node) continue; // se eliminó mientras se importaba
+      const sources = parseSources(node.sources);
+      const items = await this.collectionItems(tenant, shopId, node, sources);
+      const currentId = linked && active.has(linked.erpId) ? linked.erpId : undefined;
+      const current = currentId ? await this.collections.forShopify(tenant.tenantId, currentId) : undefined;
+      const imageMediaId = await this.collectionImage(tenant, node, current?.row.imageMediaId ?? null, linked?.remoteUrl ?? null);
       const values = {
         title: node.title.trim().slice(0, 255) || node.handle,
-        descriptionHtml: node.descriptionHtml.trim() || null,
-        type: node.ruleSet ? ('SMART' as const) : ('MANUAL' as const),
-        ruleSet: node.ruleSet,
+        descriptionHtml: sanitizeDescription(node.descriptionHtml),
+        type: sources.shopifyManaged || sources.conditions.length > 0 ? ('SMART' as const) : ('MANUAL' as const),
+        matchType: sources.matchType,
+        shopifyManaged: sources.shopifyManaged,
+        sortOrder: (COLLECTION_SORT_ORDERS as readonly string[]).includes(node.sortOrder) ? (node.sortOrder as CollectionSortOrder) : ('BEST_SELLING' as const),
+        seoTitle: node.seo.title?.slice(0, 255) || null,
+        seoDescription: node.seo.description || null,
+        templateSuffix: node.templateSuffix?.slice(0, 100) || null,
+        imageMediaId,
       };
 
       await this.repo.transaction(async (tx) => {
-        const linked = links.get(node.id);
-        let collectionId = linked && active.has(linked.erpId) ? linked.erpId : undefined;
-        collectionId ??= await this.repo.unlinkedCollectionByHandle(tenant.tenantId, shopId, node.handle, tx);
+        let changed = true;
+        let collectionId = currentId ?? (await this.repo.unlinkedCollectionByHandle(tenant.tenantId, shopId, node.handle, tx));
         if (collectionId) {
-          await this.repo.updateCollection(tenant.tenantId, collectionId, values, tx);
+          changed =
+            !current ||
+            (Object.keys(values) as (keyof typeof values)[]).some((key) => values[key] !== current.row[key]) ||
+            JSON.stringify(sources.conditions) !== JSON.stringify(current.conditions) ||
+            items.some((i) => i.selected && !current.productIds.includes(i.productId));
+          await this.repo.updateCollection(tenant.tenantId, collectionId, values, changed, tx);
           counts.updated++;
         } else {
           const base = slugify(node.handle) || slugify(node.title) || 'coleccion';
@@ -528,11 +560,72 @@ export class ShopifyImportService {
             tx,
           );
         }
-        await this.repo.replaceCollectionProducts(tenant.tenantId, shopId, collectionId, [...productIds.keys()], tx);
-        await this.repo.upsertLinks(tenant.tenantId, shopId, [{ resourceType: 'COLLECTION', erpId: collectionId, shopifyGid: node.id }], tx);
+        if (imageMediaId) await this.repo.markCollectionImage(tenant.tenantId, shopId, collectionId, imageMediaId, tx);
+        await this.repo.replaceCollectionRules(tenant.tenantId, collectionId, sources.conditions, tx);
+        await this.repo.replaceCollectionProducts(tenant.tenantId, shopId, collectionId, items, tx);
+        // Los de la tienda los dice Shopify; a los que solo están en el ERP se les aplican las condiciones aquí.
+        if (changed) await this.collections.refreshCollection(tenant.tenantId, collectionId, await this.repo.productsOutsideShop(tenant.tenantId, shopId, tx), tx);
+        await this.repo.upsertLinks(
+          tenant.tenantId,
+          shopId,
+          [{ resourceType: 'COLLECTION', erpId: collectionId, shopifyGid: node.id, shopifyUpdatedAt: new Date(node.updatedAt), remoteUrl: node.image?.url }],
+          tx,
+        );
       });
     }
     return counts;
+  }
+
+  /** Productos del ERP que tiene la colección en Shopify, en su orden; `selected` = elegido a mano. */
+  private async collectionItems(tenant: TenantContext, shopId: number, node: ShopifyCollection, sources: ParsedSources): Promise<{ productId: number; selected: boolean }[]> {
+    const gids = node.products.nodes.map((p) => p.id);
+    const nextPages = async (variables: Record<string, unknown>, query: string, first: PageInfo, pick: (data: unknown) => Page<string>) => {
+      const result: string[] = [];
+      for (let info = first; info.hasNextPage; ) {
+        const page = pick(await this.connection.graphql(tenant.tenantId, shopId, query, { ...variables, after: info.endCursor }));
+        result.push(...page.nodes);
+        info = page.pageInfo;
+      }
+      return result;
+    };
+    gids.push(
+      ...(await nextPages({ id: node.id }, COLLECTION_PRODUCTS_QUERY, node.products.pageInfo, (d) => {
+        const page = (d as { collection: { products: ProductIdPage } | null }).collection?.products ?? EMPTY_PAGE;
+        return { pageInfo: page.pageInfo, nodes: page.nodes.map((p) => p.id) };
+      })),
+    );
+
+    // Con condiciones, los elegidos a mano son los de la fuente; sin ellas, todos.
+    let selected: Set<string> | undefined;
+    if (sources.shopifyManaged || sources.conditions.length > 0) {
+      selected = new Set(sources.selections?.nodes.map((s) => s.product.id));
+      type Selections = NonNullable<ParsedSources['selections']>;
+      const rest = await nextPages({ id: sources.sourceId }, SOURCE_SELECTIONS_QUERY, sources.selections?.pageInfo ?? EMPTY_PAGE.pageInfo, (d) => {
+        const page = (d as { node: { inclusion: { selections: Selections } } | null }).node?.inclusion.selections;
+        return { pageInfo: page?.pageInfo ?? EMPTY_PAGE.pageInfo, nodes: page?.nodes.map((s) => s.product.id) ?? [] };
+      });
+      for (const id of rest) selected.add(id);
+    }
+
+    const links = await this.repo.links(shopId, 'PRODUCT', gids);
+    const active = await this.repo.activeProductCategories(tenant.tenantId, [...links.values()].map((l) => l.erpId));
+    return gids.flatMap((gid) => {
+      const productId = links.get(gid)?.erpId;
+      return productId && active.has(productId) ? [{ productId, selected: selected ? selected.has(gid) : true }] : [];
+    });
+  }
+
+  /** Imagen de la colección: se copia solo si en Shopify es otra que la ya traída. Si no se puede, queda la que había. */
+  private async collectionImage(tenant: TenantContext, node: ShopifyCollection, currentId: number | null, knownUrl: string | null): Promise<number | null> {
+    if (!node.image) return null;
+    if (currentId && node.image.url === knownUrl) return currentId;
+    try {
+      const buffer = await downloadShopifyImage(node.image.url);
+      return (await this.media.upload(tenant, { buffer, size: buffer.length }, filenameFromUrl(node.image.url))).id;
+    } catch (error) {
+      this.logger.warn(`No se pudo copiar la imagen de la colección "${node.title}": ${error instanceof Error ? error.message : 'error desconocido'}`);
+      return currentId;
+    }
   }
 
   // ---------- stock ----------

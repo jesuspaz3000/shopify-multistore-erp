@@ -29,6 +29,12 @@ type Props = {
   onChange: (category: TaxonomyCategoryResponse | null) => void;
   disabled?: boolean;
   error?: string;
+  /** Texto bajo el campo (por defecto, para qué sirve en un producto). */
+  help?: string | null;
+  /** Título del campo (null = sin título). */
+  label?: string | null;
+  /** Texto del campo vacío. */
+  placeholder?: string;
 };
 
 const HELP = 'Determina las tasas de impuestos y agrega metacampos para mejorar la búsqueda, los filtros y las ventas multicanal';
@@ -37,7 +43,7 @@ const HELP = 'Determina las tasas de impuestos y agrega metacampos para mejorar 
  * Categoría del producto (taxonomía estándar de Shopify), como en el admin de Shopify: se busca por
  * nombre o se navega por niveles (Equipamiento deportivo > ... > Tablas de snowboard).
  */
-export default function CategoryPicker({ tenant, value, onChange, disabled, error }: Props) {
+export default function CategoryPicker({ tenant, value, onChange, disabled, error, help = HELP, label = 'Categoría', placeholder = 'Elige una categoría de producto' }: Props) {
   // Campo al que se ancla el panel (null = cerrado).
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const open = !!anchor;
@@ -87,15 +93,17 @@ export default function CategoryPicker({ tenant, value, onChange, disabled, erro
 
   return (
     <Box>
-      <Typography variant="body2" sx={{ fontWeight: 500, mb: 1, color: error ? 'error.main' : undefined }}>
-        Categoría
-      </Typography>
+      {label && (
+        <Typography variant="body2" sx={{ fontWeight: 500, mb: 1, color: error ? 'error.main' : undefined }}>
+          {label}
+        </Typography>
+      )}
       <Box sx={{ position: 'relative' }}>
         <ButtonBase
           onClick={(e) => openPicker(e.currentTarget)}
           disabled={disabled}
           aria-haspopup="dialog"
-          aria-label={value ? `Categoría: ${value.fullName}` : 'Elige una categoría de producto'}
+          aria-label={value ? `Categoría: ${value.fullName}` : placeholder}
           sx={{
             width: '100%',
             justifyContent: 'space-between',
@@ -123,7 +131,7 @@ export default function CategoryPicker({ tenant, value, onChange, disabled, erro
               </>
             ) : (
               <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                Elige una categoría de producto
+                {placeholder}
               </Typography>
             )}
           </Box>
@@ -142,9 +150,11 @@ export default function CategoryPicker({ tenant, value, onChange, disabled, erro
           </Tooltip>
         )}
       </Box>
-      <Typography variant="caption" sx={{ color: error ? 'error.main' : 'text.secondary', display: 'block', mt: 0.75 }}>
-        {error ?? HELP}
-      </Typography>
+      {(error ?? help) && (
+        <Typography variant="caption" sx={{ color: error ? 'error.main' : 'text.secondary', display: 'block', mt: 0.75 }}>
+          {error ?? help}
+        </Typography>
+      )}
 
       <Popover
         open={open}

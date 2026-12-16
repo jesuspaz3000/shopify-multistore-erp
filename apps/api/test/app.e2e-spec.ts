@@ -11,6 +11,7 @@ import { auditLogs } from './../src/modules/audit/audit.schema.js';
 import { shops } from './../src/modules/shops/shops.schema.js';
 import { ShopifyConnectionService } from './../src/modules/shopify/index.js';
 import { ShopifyPollService } from './../src/modules/shopify/poll/shopify-poll.service.js';
+import { ShopifyCollectionPushService } from '../src/modules/shopify/collections/shopify-collection-push.service.js';
 import { ShopifyProductPushService } from './../src/modules/shopify/product-push/shopify-product-push.service.js';
 import { ShopifyStockPushService } from './../src/modules/shopify/stock-push/shopify-stock-push.service.js';
 import { shopifyStockPushes } from './../src/modules/sync/infrastructure/persistence/sync.schema.js';
@@ -384,24 +385,45 @@ describe('API (e2e)', () => {
       };
       const catalog = [polera, taza];
       // Una colección manual (solo la polera) y una automática (por reglas; ambos productos).
-      const shopifyCollections: {
+      const page = <T,>(nodes: T[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
+      type ShopifySource = {
+        __typename: string;
         id: string;
-        title: string;
-        handle: string;
-        descriptionHtml: string;
-        ruleSet: { appliedDisjunctively: boolean; rules: { column: string; relation: string; condition: string }[] } | null;
-        products: string[];
-      }[] = [
-        { id: gid('Collection', 1), title: 'Hydrogen', handle: 'hydrogen', descriptionHtml: '', ruleSet: null, products: [gid('Product', 1)] },
-        {
-          id: gid('Collection', 2),
-          title: 'Automated Collection',
-          handle: 'automated-collection',
-          descriptionHtml: '',
-          ruleSet: { appliedDisjunctively: false, rules: [{ column: 'VARIANT_PRICE', relation: 'GREATER_THAN', condition: '20.00' }] },
-          products: [gid('Product', 1), gid('Product', 2)],
-        },
+        targetType: string;
+        shareable: boolean;
+        exclusion: null;
+        inclusion: { matchType: string; conditions: Record<string, unknown>[]; selections: { pageInfo: unknown; nodes: { product: { id: string } }[] } };
+      };
+      const source = (n: number, conditions: Record<string, unknown>[], selected: string[] = []): ShopifySource => ({
+        __typename: 'CollectionConditionsSource',
+        id: gid('CollectionConditionsSource', n),
+        targetType: 'PRODUCTS',
+        shareable: false,
+        exclusion: null,
+        inclusion: { matchType: 'ALL', conditions, selections: page(selected.map((id) => ({ product: { id } }))) },
+      });
+      const shopifyCollection = (n: number, title: string, sources: ShopifySource[], products: string[]) => ({
+        id: gid('Collection', n),
+        title,
+        handle: title.toLowerCase().replaceAll(' ', '-'),
+        descriptionHtml: '',
+        sortOrder: 'MANUAL',
+        templateSuffix: null,
+        updatedAt: '2026-11-01T10:00:00Z',
+        seo: { title: null as string | null, description: null as string | null },
+        image: null as { url: string; altText: null } | null,
+        sources,
+        products,
+      });
+      const overPrice = { __typename: 'CollectionSourceInclusionConditionVariantPrice', id: 'cond-1', variantPriceRelation: 'GREATER_THAN', variantPriceValue: { amount: '20.0' } };
+      const shopifyCollections = [
+        shopifyCollection(1, 'Hydrogen', [], [gid('Product', 1)]),
+        shopifyCollection(2, 'Automated Collection', [source(2, [overPrice])], [gid('Product', 1), gid('Product', 2)]),
       ];
+      const isManual = (c: { sources: ShopifySource[] }) => c.sources.every((x) => x.inclusion.conditions.length === 0);
+      const collectionUpdates: Record<string, unknown>[] = [];
+      const collectionDeletes: unknown[] = [];
+      let collectionReads = 0;
       const collectionCreates: Record<string, unknown>[] = [];
       const levels: Record<string, Record<string, number>> = {
         [gid('Location', 1)]: { [gid('InventoryItem', 1)]: 5, [gid('InventoryItem', 2)]: -2 },
@@ -420,7 +442,6 @@ describe('API (e2e)', () => {
         fulfillmentService: null as { handle: string } | null,
         address: { address1: 'Av. Siempre Viva 123', address2: null, city: 'Lima', province: 'Lima', provinceCode: 'LIM', countryCode: 'PE', zip: '15001', phone: null },
       });
-      const page = <T,>(nodes: T[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
 
       const realFetch = globalThis.fetch;
       let imageDownloads = 0;
@@ -460,7 +481,7 @@ describe('API (e2e)', () => {
           // Colecciones manuales: el producto queda exactamente en las enviadas.
           const sentCollections = (sent.input as { collections?: string[] }).collections;
           if (sentCollections) {
-            for (const c of shopifyCollections.filter((x) => !x.ruleSet)) {
+            for (const c of shopifyCollections.filter(isManual)) {
               c.products = c.products.filter((id) => id !== target.id);
               if (sentCollections.includes(c.id)) c.products.push(target.id);
             }
@@ -511,13 +532,36 @@ describe('API (e2e)', () => {
           const found = shopifyCollections.find((c) => c.id === variables.id);
           return json({ data: { collection: found ? { products: page(found.products.map((id) => ({ id }))) } : null } });
         }
-        if (query.includes('query ImportCollections')) return json({ data: { collections: page(shopifyCollections.map(({ products: _p, ...c }) => c)) } });
-        if (query.includes('mutation ErpCollectionCreate')) {
-          collectionCreates.push(variables);
-          const input = (variables as { input: { title: string; handle: string } }).input;
-          shopifyCollections.push({ id: gid('Collection', 50), title: input.title, handle: input.handle, descriptionHtml: '', ruleSet: null, products: [] });
-          return json({ data: { collectionCreate: { collection: { id: gid('Collection', 50) }, userErrors: [] } } });
+        if (query.includes('query ImportCollections')) return json({ data: { collections: page(shopifyCollections.map(({ id, updatedAt }) => ({ id, updatedAt }))) } });
+        if (query.includes('query ImportCollection(')) {
+          collectionReads++;
+          const found = shopifyCollections.find((c) => c.id === variables.id);
+          return json({ data: { collection: found ? { ...found, products: page(found.products.map((id) => ({ id }))) } : null } });
         }
+        if (query.includes('mutation ErpCollectionCreate')) {
+          const sent = (variables as { collection: { title: string; handle: string } }).collection;
+          collectionCreates.push(sent);
+          const created = { ...shopifyCollection(49 + collectionCreates.length, sent.title, [source(49 + collectionCreates.length, [])], []), handle: sent.handle };
+          shopifyCollections.push(created);
+          return json({ data: { collectionCreate: { collection: created, userErrors: [] } } });
+        }
+        if (query.includes('mutation ErpCollectionUpdate')) {
+          const sent = (variables as { collection: { id: string; title?: string } }).collection;
+          if (sent.title === 'Rechazada') return json({ data: { collectionUpdate: { collection: null, userErrors: [{ field: ['title'], message: 'Título no permitido' }] } } });
+          collectionUpdates.push(sent);
+          const found = shopifyCollections.find((c) => c.id === sent.id)!;
+          found.updatedAt = '2026-11-20T10:00:00Z';
+          if (sent.title) found.title = sent.title;
+          return json({ data: { collectionUpdate: { collection: found, userErrors: [] } } });
+        }
+        if (query.includes('mutation ErpCollectionDelete')) {
+          const { id } = (variables as { input: { id: string } }).input;
+          collectionDeletes.push(id);
+          shopifyCollections.splice(shopifyCollections.findIndex((c) => c.id === id), 1);
+          return json({ data: { collectionDelete: { deletedCollectionId: id, userErrors: [] } } });
+        }
+        if (query.includes('query ErpPublications')) return json({ data: { publications: { nodes: [{ id: gid('Publication', 1) }] } } });
+        if (query.includes('mutation ErpCollectionPublish')) return json({ data: { publishablePublish: { userErrors: [] } } });
         if (query.includes('query ImportLocations')) return json({ data: { locations: page([
                 shopifyLocation(1, 'Almacén Central'),
                 shopifyLocation(2, 'bodega lima'),
@@ -811,7 +855,7 @@ describe('API (e2e)', () => {
         expect((await a.agent.post(importUrl).expect(200)).body.products).toMatchObject({ updated: 0, unchanged: 2 });
 
         // Colecciones desde la ficha: una nueva (se crea en Shopify al enviar); la automática no se elige a mano.
-        const collectionList = (await a.agent.get(`${t}/collections`).expect(200)).body as { id: number; title: string; type: string }[];
+        const collectionList = (await a.agent.get(`${t}/collections/options`).expect(200)).body as { id: number; title: string; type: string }[];
         expect(collectionList.map((c) => [c.title, c.type])).toEqual([['Automated Collection', 'SMART'], ['Hydrogen', 'MANUAL']]);
         const hydrogen = collectionList.find((c) => c.title === 'Hydrogen')!;
         const smart = collectionList.find((c) => c.type === 'SMART')!;
@@ -827,13 +871,15 @@ describe('API (e2e)', () => {
         // La automática se conserva aunque no se envíe.
         expect(inCollections.collections.map((c: { title: string }) => c.title)).toEqual(['Automated Collection', 'Hydrogen', 'Verano 2027']);
         await productPusher.processDue();
-        expect(collectionCreates).toEqual([{ input: { title: 'Verano 2027', handle: 'verano-2027' } }]);
+        expect(collectionCreates).toMatchObject([
+          { title: 'Verano 2027', handle: 'verano-2027', sources: [{ source: { targetType: 'PRODUCTS', inclusion: { conditions: [], selections: [{ productId: gid('Product', 1) }] } } }] },
+        ]);
         expect(productPushes.at(-1)!.input.collections).toEqual([gid('Collection', 1), gid('Collection', 50)]);
         await editPolera({ ...withVariants, collectionIds: [verano.id] }).expect(200);
         await productPusher.processDue();
         expect(collectionCreates).toHaveLength(1); // ya está vinculada: no se vuelve a crear
         expect(productPushes.at(-1)!.input.collections).toEqual([gid('Collection', 50)]);
-        await b.agent.get(`/tenants/${b.slug}/collections`).expect(200).expect([]);
+        await b.agent.get(`/tenants/${b.slug}/collections/options`).expect(200).expect([]);
 
         // Error de Shopify: se reintenta; desde la ficha se puede volver a enviar. Las acciones en bloque también se envían.
         failProductPushes = true;
@@ -882,6 +928,14 @@ describe('API (e2e)', () => {
         await productPusher.processDue(); // ahora sí se envía la polera (el ERP manda)
         expect(productPushes.at(-1)!.input).toMatchObject({ title: 'Polera Pro', status: 'ACTIVE' });
 
+        // Botón "Sincronizar": lo mismo que la revisión periódica, al instante.
+        levels[gid('Location', 1)][gid('InventoryItem', 1)] = sBefore - 3;
+        const synced = (await a.agent.post(`${t}/shops/${shop.id}/shopify/sync`).expect(200)).body;
+        expect(synced).toMatchObject({ at: expect.any(String), error: null, result: { failed: 0 } });
+        expect(synced.result.stock).toBeGreaterThanOrEqual(1);
+        expect(await sAvailable()).toBe(sBefore - 3);
+        await b.agent.post(`/tenants/${b.slug}/shops/${shop.id}/shopify/sync`).expect(404); // otra empresa
+
         // "Traer de Shopify" desde la ficha: al instante, sin esperar la revisión periódica.
         Object.assign(taza, { vendor: 'Otra Marca', updatedAt: '2026-12-02T10:00:00Z' });
         levels[gid('Location', 2)][gid('InventoryItem', 3)] = 9; // Bodega Lima: 7 -> 9
@@ -895,6 +949,108 @@ describe('API (e2e)', () => {
         await a.agent.post(`${t}/shops/${shop.id}/shopify/products/${localStocked.id}/pull`).expect(404); // no está en la tienda
         await b.agent.post(`/tenants/${b.slug}/shops/${shop.id}/shopify/products/${tazaId}/pull`).expect(404);
 
+        // ---------- Colecciones: condiciones, envío a la tienda y eliminación ----------
+        const collectionPusher = app.get(ShopifyCollectionPushService);
+        const detailOf = async (id: number) => (await a.agent.get(`${t}/collections/${id}`).expect(200)).body;
+        // La automática llegó con su condición de Shopify y está en la tienda.
+        expect(await detailOf(smart.id)).toMatchObject({
+          type: 'SMART',
+          conditions: [{ field: 'VARIANT_PRICE', relation: 'GREATER_THAN', values: ['20'] }],
+          shopifyManaged: false,
+          productsCount: 2,
+          shopify: [{ shopName: 'Tienda Importar', status: 'done' }],
+        });
+        const ropa = (
+          await a.agent
+            .post(`${t}/collections`)
+            .send({
+              title: 'Ropa Yisus',
+              conditions: [{ field: 'PRODUCT_TITLE', relation: 'STARTS_WITH', values: ['polera'] }],
+              productIds: [tazaId],
+              shopIds: [shop.id],
+              sortOrder: 'PRICE_ASC',
+            })
+            .expect(201)
+        ).body;
+        expect(ropa).toMatchObject({ type: 'SMART', productsCount: 2, productIds: [tazaId], shopify: [{ status: 'pending' }] });
+        expect(await collectionPusher.processDue()).toBeGreaterThan(0);
+        expect(collectionCreates.at(-1)).toMatchObject({
+          title: 'Ropa Yisus',
+          sortOrder: 'PRICE_ASC',
+          sources: [
+            {
+              source: {
+                inclusion: {
+                  matchType: 'ALL',
+                  conditions: [{ productTitle: { relation: 'STARTS_WITH', values: ['polera'], matchType: 'ANY' } }],
+                  selections: [{ productId: gid('Product', 2) }],
+                },
+              },
+            },
+          ],
+        });
+        expect((await detailOf(ropa.id)).shopify).toMatchObject([{ status: 'done', message: null }]);
+        // Cambiar la condición de la automática: se quita la que tenía y se crea la nueva, en una sola llamada.
+        const smartDetail = await detailOf(smart.id);
+        const save = (id: number, body: Record<string, unknown>) => a.agent.put(`${t}/collections/${id}`).send(body);
+        const under = { title: smartDetail.title, conditions: [{ field: 'VARIANT_PRICE', relation: 'LESS_THAN', values: ['55'] }] };
+        const smartSaved = (await save(smart.id, { ...under, version: smartDetail.version }).expect(200)).body;
+        expect(smartSaved.productsCount).toBe(2); // sale la polera (59.90); quedan la taza y el que solo está en el ERP
+        await save(smart.id, { ...under, version: smartDetail.version }).expect(409); // versión vieja
+        collectionUpdates.length = 0;
+        await collectionPusher.processDue();
+        expect(collectionUpdates[0]).toMatchObject({
+          id: gid('Collection', 2),
+          sourcesToUpdate: [
+            {
+              condition: {
+                id: gid('CollectionConditionsSource', 2),
+                inclusion: { conditionsToDelete: ['cond-1'], conditionsToCreate: [{ variantPrice: { relation: 'LESS_THAN', value: { amount: '55', currencyCode: 'PEN' } } }] },
+              },
+            },
+          ],
+        });
+        expect(collectionUpdates[1]).toMatchObject({ title: 'Automated Collection', handle: 'automated-collection', redirectNewHandle: true });
+        // La revisión periódica no relee lo que el propio ERP acaba de enviar...
+        const smartNode = shopifyCollections.find((c) => c.id === gid('Collection', 2))!;
+        await poller.pollNow(shop.id);
+        expect((await detailOf(smart.id)).conditions).toMatchObject([{ relation: 'LESS_THAN' }]);
+        // ...pero sí lo que cambia después en Shopify: datos, imagen y algo que el ERP no edita (dos fuentes).
+        const downloads = imageDownloads;
+        Object.assign(smartNode, {
+          title: 'Automática Pro',
+          updatedAt: '2026-12-05T10:00:00Z',
+          seo: { title: 'SEO', description: null },
+          image: { url: 'https://cdn.shopify.com/s/files/coleccion.png', altText: null },
+          sources: [source(2, [overPrice]), source(3, [])],
+        });
+        const reads = collectionReads;
+        await poller.pollNow(shop.id);
+        expect(collectionReads).toBeGreaterThan(reads);
+        const managed = await detailOf(smart.id);
+        expect(managed).toMatchObject({ title: 'Automática Pro', seoTitle: 'SEO', shopifyManaged: true, productsCount: 2, image: { mimeType: 'image/png' } });
+        expect(imageDownloads).toBe(downloads + 1);
+        // Los demás datos sí se editan; sus productos se conservan.
+        expect((await save(smart.id, { title: 'Rechazada', imageId: managed.image.id, version: managed.version }).expect(200)).body).toMatchObject({ productsCount: 2, shopifyManaged: true });
+        await collectionPusher.processDue();
+        expect((await detailOf(smart.id)).shopify).toMatchObject([{ status: 'pending', message: 'Shopify: Título no permitido' }]);
+        // Con un cambio sin entregar, la importación no lo pisa.
+        await a.agent.post(importUrl).expect(200);
+        expect((await detailOf(smart.id)).title).toBe('Rechazada');
+        // Eliminar: también en Shopify, y la importación no la vuelve a crear.
+        await a.agent.delete(`${t}/collections/${ropa.id}`).expect(204);
+        await a.agent.post(importUrl).expect(200);
+        await a.agent.get(`${t}/collections/${ropa.id}`).expect(404);
+        expect((await a.agent.get(`${t}/collections?q=ropa`).expect(200)).body.total).toBe(0);
+        await collectionPusher.processDue();
+        expect(collectionDeletes).toEqual([gid('Collection', 51)]);
+        // Otra empresa no las ve ni las toca.
+        await b.agent.get(`/tenants/${b.slug}/collections/${hydrogen.id}`).expect(404);
+        await b.agent.put(`/tenants/${b.slug}/collections/${hydrogen.id}`).send({ title: 'X' }).expect(404);
+        await b.agent.delete(`/tenants/${b.slug}/collections/${hydrogen.id}`).expect(404);
+        await b.agent.post(`/tenants/${b.slug}/collections`).send({ title: 'X', productIds: [tazaId] }).expect(400);
+        await b.agent.post(`/tenants/${b.slug}/collections`).send({ title: 'X', shopIds: [shop.id] }).expect(400);
+
         // Otra empresa no puede importar la tienda de A.
         await b.agent.post(`/tenants/${b.slug}/shops/${shop.id}/shopify/import`).expect(404);
         // Desconectada no se importa.
@@ -903,6 +1059,74 @@ describe('API (e2e)', () => {
       } finally {
         vi.unstubAllGlobals();
       }
+    });
+
+    it('colecciones: condiciones, vista previa y productos que entran y salen solos', async () => {
+      const a = await registerCompany('Empresa Colecciones E2E');
+      const t = `/tenants/${a.slug}`;
+      const product = async (title: string, price: string, extra: Record<string, unknown> = {}) =>
+        (await a.agent.post(`${t}/products`).send({ title, variants: [{ optionValues: [], price, sku: title }], ...extra }).expect(201)).body;
+      const gorra = await product('Gorra', '100', { tags: ['Verano'] });
+      const casaca = await product('Casaca', '500', { tags: ['Invierno'], vendor: 'Andes' });
+      const reloj = await product('Reloj', '900', { tags: ['Verano', 'Regalo'] });
+      const between = [
+        { field: 'VARIANT_PRICE', relation: 'GREATER_THAN', values: ['200'] },
+        { field: 'VARIANT_PRICE', relation: 'LESS_THAN', values: ['800'] },
+      ];
+      const preview = async (body: Record<string, unknown>) =>
+        (await a.agent.post(`${t}/collections/preview`).send({ sortOrder: 'ALPHA_ASC', ...body }).expect(200)).body.items.map((p: { title: string }) => p.title);
+      const one = (field: string, relation: string, values: string[] = [], extra = {}) => ({ conditions: [{ field, relation, values, ...extra }] });
+
+      expect(await preview({ conditions: between })).toEqual(['Casaca']);
+      expect(await preview({ conditions: between, productIds: [gorra.id] })).toEqual(['Casaca', 'Gorra']);
+      expect(await preview({ conditions: [{ ...between[1], values: ['200'] }, { ...between[0], values: ['800'] }], matchType: 'ANY' })).toEqual(['Gorra', 'Reloj']);
+      expect(await preview(one('PRODUCT_TAG', 'EQUALS', ['verano']))).toEqual(['Gorra', 'Reloj']);
+      expect(await preview(one('PRODUCT_TAG', 'EQUALS', ['verano', 'regalo'], { valuesMatch: 'ALL' }))).toEqual(['Reloj']);
+      expect(await preview(one('PRODUCT_TAG', 'NOT_EQUALS', ['regalo', 'invierno']))).toEqual(['Gorra']);
+      expect(await preview(one('PRODUCT_TITLE', 'CONTAINS', ['%']))).toEqual([]); // los comodines de SQL son texto
+      expect(await preview(one('PRODUCT_VENDOR', 'DOES_NOT_CONTAIN', ['and']))).toEqual(['Gorra', 'Reloj']);
+      expect(await preview(one('VARIANT_COMPARE_AT_PRICE', 'IS_NOT_SET'))).toHaveLength(3);
+      expect(await preview(one('PRODUCT_STATUS', 'EQUALS', ['ARCHIVED']))).toEqual([]);
+      expect(await preview(one('VARIANT_WEIGHT', 'GREATER_THAN', ['5'], { unit: 'GRAMS' }))).toEqual([]);
+      expect(await preview({})).toEqual([]);
+      for (const bad of [one('VARIANT_PRICE', 'CONTAINS', ['1']), one('VARIANT_PRICE', 'EQUALS', ['abc']), one('PRODUCT_TAG', 'EQUALS'), one('VARIANT_WEIGHT', 'EQUALS', ['1'])]) {
+        await a.agent.post(`${t}/collections`).send({ title: 'Mala', ...bad }).expect(400);
+      }
+
+      const media = { sortOrder: 'PRICE_DESC', title: 'Precio medio', conditions: between, seoTitle: 'Gangas' };
+      const created = (await a.agent.post(`${t}/collections`).send(media).expect(201)).body;
+      expect(created).toMatchObject({ handle: 'precio-medio', type: 'SMART', productsCount: 1, productIds: [], shopify: [], seoTitle: 'Gangas' });
+      const titles = async (id: number) => (await a.agent.get(`${t}/collections/${id}/products`).expect(200)).body.items.map((p: { title: string }) => p.title);
+      // Al cambiar el precio el producto entra solo; al volver, sale.
+      const reprice = (p: { id: number; title: string; variants: { id: number }[] }, price: string) =>
+        a.agent.put(`${t}/products/${p.id}`).send({ title: p.title, variants: [{ id: p.variants[0].id, optionValues: [], price, sku: p.title }] }).expect(200);
+      await reprice(gorra, '300');
+      expect(await titles(created.id)).toEqual(['Casaca', 'Gorra']);
+      await reprice(gorra, '100');
+      expect(await titles(created.id)).toEqual(['Casaca']);
+      await product('Zapato', '250');
+      expect(await titles(created.id)).toEqual(['Casaca', 'Zapato']);
+
+      // Existencias: entra al recibir stock y sale al agotarse.
+      const bodega = (await a.agent.post(`${t}/locations`).send({ code: 'BOD', name: 'Bodega' }).expect(201)).body;
+      const conStock = (await a.agent.post(`${t}/collections`).send({ title: 'Con stock', ...one('VARIANT_INVENTORY', 'GREATER_THAN', ['0']) }).expect(201)).body;
+      expect(await titles(conStock.id)).toEqual([]);
+      const adjust = (delta: number) =>
+        a.agent.post(`${t}/inventory/adjustments`).send({ locationId: bodega.id, reason: 'received', changes: [{ inventoryItemId: reloj.variants[0].inventoryItemId, delta }] }).expect(200);
+      await adjust(2);
+      expect(await titles(conStock.id)).toEqual(['Reloj']);
+      await adjust(-2);
+      expect(await titles(conStock.id)).toEqual([]);
+
+      // Manual: en el orden elegido. Lista: filtros, condiciones y conteo.
+      const manual = (await a.agent.post(`${t}/collections`).send({ title: 'Elegidos', productIds: [reloj.id, gorra.id], sortOrder: 'MANUAL' }).expect(201)).body;
+      expect(await titles(manual.id)).toEqual(['Reloj', 'Gorra']);
+      await a.agent.post(`${t}/collections`).send({ title: 'Otra', handle: 'elegidos' }).expect(409);
+      const list = (await a.agent.get(`${t}/collections?type=SMART`).expect(200)).body;
+      expect(list.items.map((c: { title: string; productsCount: number }) => [c.title, c.productsCount])).toEqual([['Con stock', 0], ['Precio medio', 2]]);
+      expect((await a.agent.post(`${t}/collections/bulk-delete`).send({ ids: [manual.id, conStock.id] }).expect(200)).body).toEqual({ affected: 2 });
+      expect((await a.agent.get(`${t}/collections`).expect(200)).body.total).toBe(1);
+      expect((await a.agent.get(`${t}/products/${casaca.id}`).expect(200)).body.collections).toMatchObject([{ title: 'Precio medio' }]);
     });
 
     it('bodegas: crear, código único, tiendas que abastece con su regla de stock y baja lógica', async () => {

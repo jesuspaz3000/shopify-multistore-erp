@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { buffer } from 'node:stream/consumers';
 import { BadRequestException, Injectable, NotFoundException, UnsupportedMediaTypeException } from '@nestjs/common';
 import { MEDIA_MAX_BYTES, type MediaDetailResponse, type MediaResponse, type UpdateMediaData } from '@erp/contracts';
 import type { Tx } from '../../../shared/database/database.module.js';
@@ -42,6 +43,22 @@ export class MediaService {
       filename: row.filename ?? defaultFilename(row),
       createdAt: row.createdAt.toISOString(),
     };
+  }
+
+  async get(tenant: TenantContext, mediaId: number): Promise<MediaResponse> {
+    return this.toResponse(tenant, await this.findOrFail(tenant, mediaId));
+  }
+
+  async exists(tenantId: number, mediaId: number): Promise<boolean> {
+    return !!(await this.repo.findById(tenantId, mediaId));
+  }
+
+  /** Contenido de una imagen (para subirla a una tienda); undefined si ya no está. */
+  async read(tenantId: number, mediaId: number): Promise<{ data: Buffer; mimeType: string; filename: string; alt: string | null } | undefined> {
+    const row = await this.repo.findById(tenantId, mediaId);
+    const file = row && (await this.storage.open(row.storageKey));
+    if (!row || !file) return undefined;
+    return { data: await buffer(file.stream), mimeType: row.mimeType, filename: row.filename ?? defaultFilename(row), alt: row.alt };
   }
 
   /** Imagen con su uso (en cuántos productos vigentes aparece). */

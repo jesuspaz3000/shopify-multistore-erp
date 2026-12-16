@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { likePattern, type PaginationQuery, type ShopifyLastSync } from '@erp/contracts';
-import { and, asc, count, eq, ilike, inArray, like, or } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, inArray, like, or, sql } from 'drizzle-orm';
 import { DB, type Database, type Tx } from '../../shared/database/database.module.js';
 import { shopifySyncStates } from '../sync/infrastructure/persistence/sync.schema.js';
 import { shops } from './shops.schema.js';
@@ -39,10 +39,10 @@ export class ShopsRepository {
     return { items, total };
   }
 
-  /** Todas las tiendas visibles, solo id/handle/nombre (selectores). */
+  /** Todas las tiendas visibles, lo mínimo para selectores. */
   options(tenantId: number, onlyIds: number[] | null, tx: Executor = this.db) {
     return tx
-      .select({ id: shops.id, handle: shops.handle, name: shops.name })
+      .select({ id: shops.id, handle: shops.handle, name: shops.name, connected: sql<boolean>`${shops.status} = 'installed'`, domain: sql<string | null>`coalesce(${shops.primaryDomain}, ${shops.myshopifyDomain})` })
       .from(shops)
       .where(this.visibleFilter(tenantId, onlyIds))
       .orderBy(asc(shops.name), asc(shops.id));

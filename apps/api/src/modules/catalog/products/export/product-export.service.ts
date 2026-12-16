@@ -6,7 +6,8 @@ import type { TenantContext } from '../../../../shared/http/request-context.js';
 import { mediaUrl } from '../../media/media.service.js';
 import { TaxonomyService } from '../../taxonomy/taxonomy.service.js';
 import { ProductsRepository } from '../products.repository.js';
-import { ProductsService, trimDecimal } from '../products.service.js';
+import { trimDecimal } from '../trim-decimal.js';
+import { ShopAccess } from '../../shop-access.js';
 import { csvHeader, csvProducts, type ExportProduct } from './product-csv.js';
 import { ProductExportRepository } from './product-export.repository.js';
 
@@ -23,7 +24,7 @@ export type ProductExport = {
 @Injectable()
 export class ProductExportService {
   constructor(
-    private readonly products: ProductsService,
+    private readonly shopAccess: ShopAccess,
     private readonly productsRepo: ProductsRepository,
     private readonly repo: ProductExportRepository,
     private readonly taxonomy: TaxonomyService,
@@ -41,7 +42,7 @@ export class ProductExportService {
       const existing = new Set(await this.productsRepo.existingIds(tenant.tenantId, input.ids));
       ids = input.ids.filter((id) => existing.has(id));
     } else {
-      const shopId = await this.products.resolveShopId(tenant, input.shop);
+      const shopId = await this.shopAccess.resolve(tenant, input.shop);
       ids = await this.productsRepo.filteredIds(tenant.tenantId, input, shopId);
     }
 

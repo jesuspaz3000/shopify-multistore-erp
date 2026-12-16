@@ -113,16 +113,6 @@ export class ProductsRepository {
     return rows.map((r) => r.id);
   }
 
-  /** Id de una tienda de la empresa por su handle (undefined si no existe). */
-  async shopIdByHandle(tenantId: number, handle: string, tx: Executor = this.db): Promise<number | undefined> {
-    const [row] = await tx
-      .select({ id: shops.id })
-      .from(shops)
-      .where(and(eq(shops.tenantId, tenantId), eq(shops.handle, handle)))
-      .limit(1);
-    return row?.id;
-  }
-
   /**
    * Tiendas de cada producto: las vinculadas en Shopify y la tienda desde la que se importó.
    * onlyShopIds restringe a las que el usuario puede ver (null = todas).

@@ -6,14 +6,14 @@
 // PATRONES ARQUITECTÓNICOS APLICADOS:
 // 1. Fuente de Verdad Propia (Patrón Anticorrupción) + Multi-tienda:
 //    - Cada entidad tiene su PK interna autoincremental (id bigint [pk]).
-//    - CATÁLOGO MAESTRO (products, options, variants, media, inventory_items, locations):
+//    - CATÁLOGO MAESTRO (products, options, variants, media, collections, inventory_items, locations):
 //      no guarda IDs de Shopify. Un mismo producto ERP puede publicarse en N tiendas.
 //        * shopify_resource_links -> identidad: (shop_id, shopify_gid) <-> erp_id por tienda.
 //        * product_shop_listings / variant_shop_listings -> intención comercial por tienda
 //          (publicado, estado, precio, overrides de título/SEO).
 //        * shop_locations -> bodega ERP <-> Location de cada tienda + regla de stock.
 //    - DATOS TRANSACCIONALES POR TIENDA (customers, orders y sus hijos, fulfillments,
-//      collections, discounts, metafields): nacen en una tienda, guardan shop_id + shopify_gid inline.
+//      discounts, metafields): nacen en una tienda, guardan shop_id + shopify_gid inline.
 //    - Los GIDs de Shopify son únicos POR TIENDA: índices (shop_id, shopify_gid).
 //    - Integridad cross-tenant: en producción, usar FKs compuestas (tenant_id, x_id) -> (tenant_id, id).
 // 2. Seguridad de Credenciales:
@@ -1236,59 +1236,60 @@ Table fulfillment_line_items {
 
 Table collections {
   id                  bigint       [pk, increment]
-  tenant_id           bigint       [ref: > tenants.id]
-  shop_id             bigint       [null, ref: > shops.id]
-  shopify_gid         varchar(255) [null, note: "gid://shopify/Collection/..."]
-  shopify_legacy_id   bigint       [null]
-  title               varchar(255)
-  handle              varchar(255)
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  title               varchar(255) [not null]
+  handle              varchar(255) [not null, note: "URL: /collections/{handle}. Único por tenant entre las vigentes"]
   description_html    text         [null, note: "Collection.descriptionHtml"]
+  type                varchar(10)  [not null, default: "MANUAL", note: "MANUAL = solo productos elegidos | SMART = tiene condiciones (y puede tener además elegidos)"]
+  match_type          varchar(3)   [not null, default: "ALL", note: "Entre condiciones: ALL = cumplir todas | ANY = cualquiera (inclusion.matchType)"]
+  shopify_managed     boolean      [not null, default: false, note: "Usa algo que el ERP no edita (exclusiones, subcolecciones, metacampos, varias fuentes): sus productos los decide Shopify"]
   image_media_id      bigint       [null, ref: > media.id]
-  sort_order          varchar(30)  [note: "MANUAL | BEST_SELLING | ALPHA_ASC | ALPHA_DESC | PRICE_ASC | PRICE_DESC | CREATED | CREATED_DESC"]
+  sort_order          varchar(20)  [null, note: "BEST_SELLING | MOST_RELEVANT | ALPHA_ASC | ALPHA_DESC | PRICE_ASC | PRICE_DESC | CREATED | CREATED_DESC | MANUAL"]
   seo_title           varchar(255) [null]
   seo_description     text         [null]
   template_suffix     varchar(100) [null]
-  collection_type     varchar(10)  [note: "custom | smart (smart = tiene ruleSet)"]
-  rules_applied_disjunctively boolean [null, note: "ruleSet.appliedDisjunctively: true = OR entre reglas, false = AND"]
-  published_at        timestamptz  [null]
-  shopify_updated_at  timestamptz  [null]
+  version             int          [not null, default: 1, note: "Concurrencia optimista"]
   deleted_at          timestamptz  [null]
   created_at          timestamptz
   updated_at          timestamptz
 
   indexes {
-    (shop_id, shopify_gid) [unique]
-    (shop_id, handle)
-    (tenant_id, shop_id)
+    (tenant_id, handle) [unique, note: "WHERE deleted_at IS NULL"]
   }
-  note: "Collection (GraphQL unifica custom y smart en un solo tipo)."
+  note: "Colección MAESTRA de la empresa: puede estar en N tiendas. El GID de cada tienda está en shopify_resource_links (COLLECTION)."
 }
 
-Table collection_products {
-  tenant_id       bigint [ref: > tenants.id]
-  collection_id   bigint [ref: > collections.id]
-  product_id      bigint [ref: > products.id]
-  position        int    [null, note: "Solo relevante con sort_order = MANUAL"]
+Table product_collections {
+  tenant_id       bigint  [not null, ref: > tenants.id]
+  product_id      bigint  [not null, ref: > products.id]
+  collection_id   bigint  [not null, ref: > collections.id]
+  selected        boolean [not null, default: true, note: "true = elegido a mano | false = entró por las condiciones (sale solo si deja de cumplirlas)"]
+  position        int     [null, note: "Orden de los elegidos (sort_order = MANUAL)"]
 
   indexes {
-    (collection_id, product_id) [pk]
-    (tenant_id, product_id)
+    (product_id, collection_id) [pk]
+    (collection_id)
   }
+  note: "Productos de cada colección, ya calculados: se actualizan al cambiar la colección, el producto o su stock."
 }
 
 Table collection_rules {
   id                    bigint       [pk, increment]
-  tenant_id             bigint       [ref: > tenants.id]
-  collection_id         bigint       [ref: > collections.id]
-  column                varchar(40)  [note: "TITLE | TYPE | VENDOR | TAG | VARIANT_TITLE | VARIANT_PRICE | VARIANT_COMPARE_AT_PRICE | VARIANT_WEIGHT | VARIANT_INVENTORY | IS_PRICE_REDUCED | PRODUCT_CATEGORY_ID | PRODUCT_CATEGORY_ID_WITH_DESCENDANTS | PRODUCT_METAFIELD_DEFINITION | VARIANT_METAFIELD_DEFINITION"]
-  relation              varchar(20)  [note: "EQUALS | NOT_EQUALS | GREATER_THAN | LESS_THAN | STARTS_WITH | ENDS_WITH | CONTAINS | NOT_CONTAINS | IS_SET | IS_NOT_SET"]
-  condition             varchar(255)
-  condition_object_gid  varchar(255) [null, note: "MetafieldDefinition o TaxonomyCategory referenciada por la regla"]
+  tenant_id             bigint       [not null, ref: > tenants.id]
+  collection_id         bigint       [not null, ref: > collections.id]
+  position              int          [not null]
+  field                 varchar(40)  [not null, note: "PRODUCT_TAG | PRODUCT_TITLE | PRODUCT_TYPE | PRODUCT_VENDOR | PRODUCT_CATEGORY | PRODUCT_STATUS | VARIANT_TITLE | VARIANT_PRICE | VARIANT_COMPARE_AT_PRICE | VARIANT_INVENTORY | VARIANT_WEIGHT"]
+  relation              varchar(20)  [not null, note: "EQUALS | NOT_EQUALS | CONTAINS | DOES_NOT_CONTAIN | STARTS_WITH | ENDS_WITH | GREATER_THAN | LESS_THAN | IS_SET | IS_NOT_SET"]
+  values                "text[]"     [not null, note: "Texto, etiqueta, categoría y estado admiten varios; los números, uno; IS_SET / IS_NOT_SET, ninguno"]
+  values_match          varchar(3)   [not null, default: "ANY", note: "Con varios valores: ANY = basta uno | ALL = todos"]
+  unit                  varchar(10)  [null, note: "Solo peso: GRAMS | KILOGRAMS | OUNCES | POUNDS"]
+  include_descendants   boolean      [not null, default: true, note: "Solo categoría: incluir subcategorías"]
 
   indexes {
-    (tenant_id, collection_id)
+    (collection_id, position) [unique]
+    (tenant_id, field) [note: "Qué colecciones revisar al cambiar el stock"]
   }
-  note: "Collection.ruleSet.rules (colecciones automáticas)."
+  note: "Condiciones: CollectionConditionsSource.inclusion.conditions (Admin API 2026-07+; reemplaza al obsoleto ruleSet)."
 }
 
 Table discounts {
@@ -1376,7 +1377,7 @@ Table shopify_resource_links {
   id                  bigint       [pk, increment]
   tenant_id           bigint       [ref: > tenants.id]
   shop_id             bigint       [ref: > shops.id]
-  resource_type       varchar(30)  [note: "PRODUCT | PRODUCT_OPTION | PRODUCT_OPTION_VALUE | PRODUCT_VARIANT | INVENTORY_ITEM | MEDIA"]
+  resource_type       varchar(30)  [note: "PRODUCT | PRODUCT_OPTION | PRODUCT_OPTION_VALUE | PRODUCT_VARIANT | INVENTORY_ITEM | MEDIA | COLLECTION"]
   erp_id              bigint       [note: "ID en la tabla maestra (products.id, product_variants.id, ...). FK polimórfica"]
   shopify_gid         varchar(255) [note: "GID del recurso en ESA tienda"]
   shopify_legacy_id   bigint       [null]
@@ -1398,6 +1399,31 @@ Table shopify_resource_links {
     (shop_id, sync_status)
   }
   note: "IDENTIDAD: qué GID tiene cada entidad maestra en cada tienda. Un producto en 3 tiendas = 3 filas."
+}
+
+Table shopify_collection_pushes {
+  id                  bigint       [pk, increment]
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  shop_id             bigint       [not null, ref: > shops.id]
+  collection_id       bigint       [not null, ref: > collections.id]
+  revision            int          [not null, default: 1, note: "Sube con cada cambio de la colección"]
+  claimed_revision    int          [null, note: "Revisión que se está enviando: si ya no coincide, se envía otra vez"]
+  status              varchar(20)  [not null, default: "pending", note: "pending | processing | done | skipped | error"]
+  attempts            int          [not null, default: 0]
+  next_attempt_at     timestamptz  [not null]
+  locked_at           timestamptz  [null]
+  last_error          text         [null]
+  image_media_id      bigint       [null, note: "Imagen que ya tiene la tienda (no se vuelve a subir)"]
+  pushed_at           timestamptz  [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (shop_id, collection_id) [unique]
+    (status, next_attempt_at)
+    (tenant_id, collection_id)
+  }
+  note: "Cola de envíos ERP -> Shopify: una fila por tienda y colección, se envía su estado ACTUAL. Eliminada en el ERP = se elimina en la tienda."
 }
 
 Table product_shop_listings {

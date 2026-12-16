@@ -25,10 +25,12 @@ import { nextAvailableSlug, slugify } from '../../identity/slug.js';
 import { StockService } from '../../inventory/stock/stock.service.js';
 import { CollectionsService } from '../collections/collections.service.js';
 import { MediaService, mediaUrl } from '../media/media.service.js';
+import { ShopAccess } from '../shop-access.js';
 import { sanitizeDescription } from './sanitize-description.js';
 import { type ProductRow, ProductsRepository } from './products.repository.js';
 import { TaxonomyService } from '../taxonomy/taxonomy.service.js';
 import { TenantCurrencyReader } from './tenant-currency.reader.js';
+import { trimDecimal } from './trim-decimal.js';
 
 const BULK_STATUS: Record<Exclude<ProductBulkAction, 'delete'>, ProductStatus> = { activate: 'ACTIVE', draft: 'DRAFT', archive: 'ARCHIVED' };
 export const HANDLE_TAKEN = 'Ya existe un producto con esa URL';
@@ -47,20 +49,11 @@ export class ProductsService {
     private readonly media: MediaService,
     private readonly taxonomy: TaxonomyService,
     private readonly collections: CollectionsService,
+    private readonly shopAccess: ShopAccess,
   ) {}
 
-  /** Una tienda: solo sus productos. Que no exista o el usuario no tenga acceso = 404 (no se revela). */
-  async resolveShopId(tenant: TenantContext, handle: string | undefined): Promise<number | undefined> {
-    if (!handle) return undefined;
-    const shopId = await this.repo.shopIdByHandle(tenant.tenantId, handle);
-    if (!shopId || (tenant.allowedShopIds && !tenant.allowedShopIds.includes(shopId))) {
-      throw new NotFoundException('Tienda no encontrada');
-    }
-    return shopId;
-  }
-
   async list(tenant: TenantContext, query: ProductsQuery): Promise<Paginated<ProductListItem>> {
-    const shopId = await this.resolveShopId(tenant, query.shop);
+    const shopId = await this.shopAccess.resolve(tenant, query.shop);
     const [{ items, total }, currency] = await Promise.all([
       this.repo.listPage(tenant.tenantId, query, shopId),
       this.currency.of(tenant.tenantId),
@@ -112,6 +105,7 @@ export class ProductsService {
         await this.saveVariants(tx, tenant.tenantId, userId, created.id, input, currency, true);
         await this.media.setProductMedia(tenant.tenantId, created.id, input.media, tx);
         if (input.collectionIds) await this.collections.setProductCollections(tenant.tenantId, created.id, input.collectionIds, tx);
+        await this.collections.refreshProducts(tenant.tenantId, [created.id], tx);
         await this.record(tx, tenant, userId, created.id, 'CREATE', { new: summary(input) }, options);
         return created;
       }),
@@ -145,6 +139,7 @@ export class ProductsService {
         await this.saveVariants(tx, tenant.tenantId, userId, productId, input, currency, false);
         await this.media.setProductMedia(tenant.tenantId, productId, input.media, tx);
         if (input.collectionIds) await this.collections.setProductCollections(tenant.tenantId, productId, input.collectionIds, tx);
+        await this.collections.refreshProducts(tenant.tenantId, [productId], tx);
         await this.record(tx, tenant, userId, productId, 'UPDATE', {
           old: { title: current.title, status: current.status },
           new: summary(input),
@@ -175,6 +170,7 @@ export class ProductsService {
         for (const id of affected) await this.repo.softDeleteProduct(tenant.tenantId, id, tx);
       } else {
         affected = await this.repo.setStatus(tenant.tenantId, input.ids, BULK_STATUS[input.action], tx);
+        await this.collections.refreshProducts(tenant.tenantId, affected, tx);
         await this.repo.enqueueShopifyPush(tenant.tenantId, affected, tx);
       }
       for (const id of affected) {
@@ -429,12 +425,4 @@ function productColumns(input: ProductData) {
 
 function summary(input: ProductData) {
   return { title: input.title, status: input.status, categoryId: input.categoryId, collectionIds: input.collectionIds, options: input.options.map((o) => o.name), variants: input.variants.length };
-}
-
-/** numeric(18,4) llega como "19.9000": se muestra "19.90" (o "20" si es entero). */
-export function trimDecimal(value: string): string {
-  const [int, frac = ''] = value.split('.');
-  const trimmed = frac.replace(/0+$/, '');
-  if (!trimmed) return int;
-  return `${int}.${trimmed.length === 1 ? `${trimmed}0` : trimmed}`;
 }

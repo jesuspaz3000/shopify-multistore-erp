@@ -4,6 +4,7 @@ import type { ProductResponse } from '@erp/contracts';
 import type { Env } from '../../../config/env.schema.js';
 import { ProductsService } from '../../catalog/products/products.service.js';
 import { type LinkInput, ShopifyImportRepository } from '../import/shopify-import.repository.js';
+import { ShopifyCollectionPushService, ShopifyCollectionRejected } from '../collections/shopify-collection-push.service.js';
 import { ShopifyConnectionService } from '../shopify-connection.service.js';
 import { type ProductPushRow, ShopifyProductPushRepository } from './shopify-product-push.repository.js';
 import { toProductSetInput } from './shopify-product-set.mapper.js';
@@ -41,21 +42,6 @@ const PRODUCT_VARIANTS_QUERY = /* GraphQL */ `
   }
 `;
 
-/** Colección manual nueva en la tienda (se crea al enviar un producto que está en ella). */
-export const COLLECTION_CREATE_MUTATION = /* GraphQL */ `
-  mutation ErpCollectionCreate($input: CollectionInput!) {
-    collectionCreate(input: $input) {
-      collection { id }
-      userErrors { field message }
-    }
-  }
-`;
-
-type CollectionCreatePayload = { collectionCreate: { collection: { id: string } | null; userErrors: { field: string[] | null; message: string }[] } };
-
-/** Shopify rechazó algo del envío: se guarda su mensaje y se reintenta más tarde. */
-class ShopifyRejected extends Error {}
-
 type VariantNode = { id: string; position: number; inventoryItem: { id: string } };
 type VariantPage = { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: VariantNode[] };
 type ProductSetPayload = {
@@ -80,6 +66,7 @@ export class ShopifyProductPushService implements OnApplicationBootstrap, OnModu
     private readonly links: ShopifyImportRepository,
     private readonly products: ProductsService,
     private readonly connection: ShopifyConnectionService,
+    private readonly collectionPusher: ShopifyCollectionPushService,
     private readonly config: ConfigService<Env, true>,
   ) {}
 
@@ -155,7 +142,7 @@ export class ShopifyProductPushService implements OnApplicationBootstrap, OnModu
         await this.repo.markDone(row, tx);
       });
     } catch (error) {
-      if (error instanceof ShopifyRejected) return await this.repo.markFailed(row, error.message, MAX_ATTEMPTS);
+      if (error instanceof ShopifyCollectionRejected) return await this.repo.markFailed(row, error.message, MAX_ATTEMPTS);
       // Tienda desconectada, Shopify caído o limitando, red: se reintenta más tarde.
       const message = error instanceof HttpException || error instanceof Error ? error.message : 'Error desconocido';
       if (!(error instanceof HttpException)) this.logger.error(`Envío del producto ${row.productId} falló`, error instanceof Error ? error.stack : error);
@@ -173,22 +160,8 @@ export class ShopifyProductPushService implements OnApplicationBootstrap, OnModu
     if (!imported) return undefined;
     const result: string[] = [];
     for (const collection of manual) {
-      let gid = gids.get(collection.id);
-      if (!gid) {
-        const data = await this.connection.graphql<CollectionCreatePayload>(row.tenantId, row.shopId, COLLECTION_CREATE_MUTATION, {
-          input: { title: collection.title, handle: collection.handle },
-        });
-        const created = data.collectionCreate;
-        if (!created.collection) {
-          const message = created.userErrors.map((e) => e.message).join('; ') || 'error desconocido';
-          throw new ShopifyRejected(`Shopify: no se pudo crear la colección "${collection.title}": ${message}`);
-        }
-        gid = created.collection.id;
-        await this.repo.transaction((tx) =>
-          this.links.upsertLinks(row.tenantId, row.shopId, [{ resourceType: 'COLLECTION', erpId: collection.id, shopifyGid: gid! }], tx),
-        );
-      }
-      result.push(gid);
+      const gid = gids.get(collection.id) ?? (await this.collectionPusher.ensure(row, collection.id));
+      if (gid) result.push(gid);
     }
     return result;
   }

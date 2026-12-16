@@ -18,9 +18,24 @@ import { StockRepository } from './stock.repository.js';
 
 const variantTitle = (title: string) => (title === DEFAULT_VARIANT_TITLE ? null : title);
 
+type StockListener = (tenantId: number, inventoryItemIds: number[], tx: Tx) => Promise<void>;
+
 @Injectable()
 export class StockService {
+  private readonly listeners: StockListener[] = [];
+
   constructor(private readonly repo: StockRepository) {}
+
+  /** Avisa (dentro de la misma transacción) qué ítems cambiaron de disponible. */
+  onStockChanged(listener: StockListener): void {
+    this.listeners.push(listener);
+  }
+
+  private async stockChanged(tenantId: number, kardex: { inventoryItemId: number }[], tx: Tx): Promise<void> {
+    if (kardex.length === 0) return;
+    const itemIds = [...new Set(kardex.map((k) => k.inventoryItemId))];
+    for (const listener of this.listeners) await listener(tenantId, itemIds, tx);
+  }
 
   async list(tenant: TenantContext, query: InventoryQuery): Promise<Paginated<InventoryRow>> {
     if (query.locationId) await this.activeLocation(tenant, query.locationId);
@@ -89,6 +104,7 @@ export class StockService {
         });
       }
       await this.repo.insertAdjustments(kardex, tx);
+      await this.stockChanged(tenant.tenantId, kardex, tx);
       return { levels: result };
     });
   }
@@ -210,6 +226,7 @@ export class StockService {
         }
       }
       await this.repo.insertAdjustments(kardex, tx);
+      await this.stockChanged(tenantId, kardex, tx);
       return adjusted;
     });
   }
