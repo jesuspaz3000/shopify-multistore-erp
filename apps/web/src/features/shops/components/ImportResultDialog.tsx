@@ -20,7 +20,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** Resumen de "Importar desde Shopify": qué se creó, actualizó u omitió. */
 export default function ImportResultDialog({ tenant, shopName, result, onClose }: Props) {
-  const { locations, products, collections, stock, warnings } = result;
+  const { locations, products, collections, stock, customers, warnings } = result;
   const rows = [
     {
       label: 'Productos',
@@ -47,6 +47,13 @@ export default function ImportResultDialog({ tenant, shopName, result, onClose }
       detail: [collections.created && `${collections.created} nuevas`, collections.updated && `${collections.updated} actualizadas`].filter(Boolean).join(' · '),
     },
     { label: 'Stock', value: plural(stock.adjusted, 'nivel actualizado', 'niveles actualizados'), detail: 'Disponible igual al de Shopify, registrado en el kardex' },
+    customers
+      ? {
+          label: 'Clientes',
+          value: `${customers.total} en Shopify`,
+          detail: [customers.created && `${customers.created} nuevos`, customers.updated && `${customers.updated} actualizados`].filter(Boolean).join(' · '),
+        }
+      : { label: 'Clientes', value: 'no se trajeron', detail: 'La app aún no tiene permiso para leer clientes (read_customers) en esta tienda' },
   ];
 
   return (

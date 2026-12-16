@@ -31,13 +31,13 @@ export default function ShopifySyncButton({ tenant, shops }: Props) {
 
   const run = async () => {
     setBusy(true);
-    const totals = { products: 0, collections: 0, stock: 0, failed: 0 };
+    const totals = { products: 0, collections: 0, stock: 0, customers: 0, failed: 0 };
     const errors: string[] = [];
     for (const shop of shops) {
       try {
         const { result, error } = await syncShopify(tenant, shop.id);
         if (error || !result) errors.push(`${shop.name}: ${error ?? 'no se pudo sincronizar'}`);
-        else for (const k of Object.keys(totals) as (keyof typeof totals)[]) totals[k] += result[k];
+        else for (const k of Object.keys(totals) as (keyof typeof totals)[]) totals[k] += result[k] ?? 0;
       } catch (e) {
         errors.push(`${shop.name}: ${e instanceof ApiError ? e.message : 'no se pudo sincronizar'}`);
       }
@@ -50,13 +50,14 @@ export default function ShopifySyncButton({ tenant, shops }: Props) {
       totals.products && plural(totals.products, 'producto', 'productos'),
       totals.collections && plural(totals.collections, 'colección', 'colecciones'),
       totals.stock && `${plural(totals.stock, 'cambio', 'cambios')} de stock`,
+      totals.customers && plural(totals.customers, 'cliente', 'clientes'),
     ].filter(Boolean);
     const failed = totals.failed ? ` (${plural(totals.failed, 'producto falló', 'productos fallaron')})` : '';
     notify(changes.length ? `Sincronizado: ${changes.join(', ')}${failed}` : `Todo al día con Shopify${failed}`, totals.failed ? 'info' : 'success');
   };
 
   return (
-    <Tooltip title={`Traer ahora los cambios de ${shops.length === 1 ? shops[0].name : 'tus tiendas'} en Shopify (productos, colecciones y stock)`}>
+    <Tooltip title={`Traer ahora los cambios de ${shops.length === 1 ? shops[0].name : 'tus tiendas'} en Shopify (productos, colecciones, stock y clientes)`}>
       <span>
         <Button
           variant="outlined"

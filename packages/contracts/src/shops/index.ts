@@ -76,6 +76,8 @@ export const SHOPIFY_REQUIRED_SCOPES = [
   'write_files',
   'read_publications',
   'write_publications',
+  'read_customers',
+  'write_customers',
 ] as const;
 
 export function missingShopifyScopes(granted: readonly string[]): string[] {
@@ -157,7 +159,7 @@ export type ShopifyConnectionInfo = {
 export type ShopifyLastSync = {
   at: string;
   /** Lo que se trajo al ERP (null si falló). */
-  result: { products: number; collections: number; stock: number; failed: number } | null;
+  result: { products: number; collections: number; stock: number; customers?: number; failed: number } | null;
   error: string | null;
 };
 
@@ -165,5 +167,6 @@ export type ShopifyLastSync = {
 /**
  * `connected`: conectada a Shopify (se le pueden enviar productos y colecciones).
  * `domain`: dominio público de la tienda (el principal o el .myshopify.com), para mostrar URLs.
+ * `customersAccess`: la app tiene permiso para leer sus clientes (read_customers o write_customers).
  */
-export type ShopOptionResponse = { id: number; handle: string; name: string; connected: boolean; domain: string | null };
+export type ShopOptionResponse = { id: number; handle: string; name: string; connected: boolean; domain: string | null; customersAccess: boolean };

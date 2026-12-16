@@ -6,6 +6,7 @@ import { ShopsService } from '../../shops/index.js';
 import type { Env } from '../../../config/env.schema.js';
 import { ShopifyImportRepository } from '../import/shopify-import.repository.js';
 import { ShopifyImportService } from '../import/shopify-import.service.js';
+import { ShopifyConnectionService } from '../shopify-connection.service.js';
 import type { ShopifyPollResult } from '../../sync/infrastructure/persistence/sync.schema.js';
 
 /** Margen al buscar cambios: relojes distintos (Shopify / ERP) no hacen perder nada; reprocesar no duplica. */
@@ -26,6 +27,7 @@ export class ShopifyPollService implements OnApplicationBootstrap, OnModuleDestr
     private readonly importer: ShopifyImportService,
     private readonly repo: ShopifyImportRepository,
     private readonly shops: ShopsService,
+    private readonly connection: ShopifyConnectionService,
     config: ConfigService<Env, true>,
   ) {
     this.every = config.get('SHOPIFY_POLL_INTERVAL_MS', { infer: true });
@@ -78,6 +80,15 @@ export class ShopifyPollService implements OnApplicationBootstrap, OnModuleDestr
     if (shop.status !== 'installed') throw new ConflictException('La tienda no está conectada a Shopify');
     const claimed = await this.repo.claimShopPoll(shopId);
     if (!claimed) throw new ConflictException('Esta tienda ya se está sincronizando: intenta en unos segundos');
+    // Al sincronizar a mano se renuevan el token y los permisos (ej. se dieron los de clientes).
+    const renewed = await this.connection.renewSession(tenant.tenantId, shopId).then(
+      () => null,
+      (error: unknown) => (error instanceof Error ? error.message : 'Error desconocido'),
+    );
+    if (renewed) {
+      await this.repo.finishPoll(shopId, { error: renewed });
+      return { at: new Date().toISOString(), result: null, error: renewed };
+    }
     const outcome = await this.poll(claimed);
     return { at: new Date().toISOString(), result: 'result' in outcome ? outcome.result : null, error: 'error' in outcome ? outcome.error : null };
   }

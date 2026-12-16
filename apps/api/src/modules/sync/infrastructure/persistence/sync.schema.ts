@@ -113,8 +113,40 @@ export const shopifyCollectionPushes = pgTable(
   ],
 );
 
+/**
+ * Cola de envíos de clientes ERP -> Shopify: una fila por cliente (cada cliente vive en UNA tienda). Mismo
+ * funcionamiento que la de productos: se envía el estado ACTUAL; uno eliminado en el ERP se elimina en la tienda.
+ */
+export const shopifyCustomerPushes = pgTable(
+  'shopify_customer_pushes',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    shopId: fk()
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    customerId: fk().notNull(),
+    revision: integer().notNull().default(1),
+    claimedRevision: integer(),
+    status: varchar({ length: 20 }).notNull().default('pending').$type<StockPushStatus>(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: tsz().notNull().defaultNow(),
+    lockedAt: tsz(),
+    lastError: text(),
+    pushedAt: tsz(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('shopify_customer_pushes_customer_uq').on(t.customerId),
+    index('shopify_customer_pushes_due_idx').on(t.status, t.nextAttemptAt),
+    index('shopify_customer_pushes_tenant_customer_idx').on(t.tenantId, t.customerId),
+  ],
+);
+
 /** Resultado de una revisión de cambios en Shopify (lo que se trajo al ERP). */
-export type ShopifyPollResult = { products: number; collections: number; stock: number; failed: number };
+export type ShopifyPollResult = { products: number; collections: number; stock: number; customers?: number; failed: number };
 
 /**
  * Sincronización periódica Shopify -> ERP (una fila por tienda): `cursorAt` = desde cuándo buscar cambios
@@ -136,6 +168,8 @@ export const shopifySyncStates = pgTable(
     lastRunAt: tsz(),
     lastResult: jsonb().$type<ShopifyPollResult>(),
     lastError: text(),
+    /** Primera carga completa de clientes (llega cuando la app recibe los permisos de clientes). */
+    customersImportedAt: tsz(),
     ...timestamps,
   },
   (t) => [uniqueIndex('shopify_sync_states_shop_uq').on(t.shopId)],

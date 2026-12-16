@@ -42,7 +42,9 @@ export class ShopsRepository {
   /** Todas las tiendas visibles, lo mínimo para selectores. */
   options(tenantId: number, onlyIds: number[] | null, tx: Executor = this.db) {
     return tx
-      .select({ id: shops.id, handle: shops.handle, name: shops.name, connected: sql<boolean>`${shops.status} = 'installed'`, domain: sql<string | null>`coalesce(${shops.primaryDomain}, ${shops.myshopifyDomain})` })
+      .select({ id: shops.id, handle: shops.handle, name: shops.name, connected: sql<boolean>`${shops.status} = 'installed'`, domain: sql<string | null>`coalesce(${shops.primaryDomain}, ${shops.myshopifyDomain})`,
+        customersAccess: sql<boolean>`coalesce(${shops.grantedScopes} && array['read_customers', 'write_customers']::text[], false)`,
+      })
       .from(shops)
       .where(this.visibleFilter(tenantId, onlyIds))
       .orderBy(asc(shops.name), asc(shops.id));

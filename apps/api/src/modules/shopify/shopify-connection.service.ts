@@ -159,7 +159,8 @@ export class ShopifyConnectionService {
   /** Vuelve a leer de Shopify el nombre, la moneda, el país, la zona horaria y los permisos. */
   async refreshInfo(tenant: TenantContext, userId: number, shopId: number): Promise<ShopResponse> {
     const shop = await this.shops.findAccessible(tenant, shopId);
-    const session = await this.session(tenant.tenantId, shopId);
+    // Token nuevo: uno pedido antes de publicar otra versión de la app no trae los permisos nuevos.
+    const session = await this.renewSession(tenant.tenantId, shopId);
     const info = await this.call(() => this.client.graphql<ShopInfo>(session.domain, session.token, SHOP_INFO_QUERY));
     const values = this.shopInfoValues(info);
     const updated = await this.repo.transaction(async (tx) => {
@@ -257,6 +258,22 @@ export class ShopifyConnectionService {
     const expiresAt = shop.tokenExpiresAt?.getTime() ?? 0;
     if (expiresAt - Date.now() > REFRESH_MARGIN_MS) {
       return { domain: shop.myshopifyDomain, token: this.cipher.decrypt(shop.encryptedAccessToken, tokenContext(shopId)) };
+    }
+    const pending = this.refreshing.get(shopId);
+    if (pending) return pending;
+    const refresh = this.refresh(shop).finally(() => this.refreshing.delete(shopId));
+    this.refreshing.set(shopId, refresh);
+    return refresh;
+  }
+
+  /**
+   * Pide un token nuevo aunque el actual siga vigente y guarda los permisos que trae
+   * (así se notan los permisos agregados en una nueva versión de la app).
+   */
+  async renewSession(tenantId: number, shopId: number): Promise<ShopifySession> {
+    const shop = await this.repo.findById(tenantId, shopId);
+    if (!shop || shop.status !== 'installed' || !shop.myshopifyDomain) {
+      throw new ConflictException('La tienda no está conectada a Shopify');
     }
     const pending = this.refreshing.get(shopId);
     if (pending) return pending;

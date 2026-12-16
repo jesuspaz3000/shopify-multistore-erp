@@ -162,6 +162,20 @@
       "when": 1797126128236,
       "tag": "0022_collections_drop_rule_set",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797456074901,
+      "tag": "0023_customers",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797459037102,
+      "tag": "0024_customers_imported_at",
+      "breakpoints": true
     }
   ]
 }

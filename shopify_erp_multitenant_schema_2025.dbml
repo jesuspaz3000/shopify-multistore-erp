@@ -710,6 +710,7 @@ Table customers {
   amount_spent_currency varchar(3)
   default_address_id  bigint        [null, note: "FK lógica a customer_addresses.id"]
   shopify_updated_at  timestamptz   [null]
+  version             int           [not null, default: 1, note: "Control de concurrencia (dos personas editando el mismo cliente)"]
   deleted_at          timestamptz   [null]
   created_at          timestamptz
   updated_at          timestamptz
@@ -721,7 +722,7 @@ Table customers {
     (tenant_id, customer_profile_id)
     (tenant_id, deleted_at)
   }
-  note: "Customer de UNA tienda (espejo de Shopify). Se agrupan por customer_profile_id."
+  note: "Customer de UNA tienda (espejo de Shopify). Se agrupan por customer_profile_id (por email o, sin email, por teléfono). Editable en el ERP: los cambios se envían a la tienda por shopify_customer_pushes."
 }
 
 Table customer_email_marketing_consent {
@@ -1424,6 +1425,30 @@ Table shopify_collection_pushes {
     (tenant_id, collection_id)
   }
   note: "Cola de envíos ERP -> Shopify: una fila por tienda y colección, se envía su estado ACTUAL. Eliminada en el ERP = se elimina en la tienda."
+}
+
+Table shopify_customer_pushes {
+  id                  bigint       [pk, increment]
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  shop_id             bigint       [not null, ref: > shops.id]
+  customer_id         bigint       [not null, ref: - customers.id]
+  revision            int          [not null, default: 1, note: "Sube con cada cambio del cliente"]
+  claimed_revision    int          [null, note: "Revisión que se está enviando: si ya no coincide, se envía otra vez"]
+  status              varchar(20)  [not null, default: "pending", note: "pending | processing | done | skipped | error"]
+  attempts            int          [not null, default: 0]
+  next_attempt_at     timestamptz  [not null]
+  locked_at           timestamptz  [null]
+  last_error          text         [null]
+  pushed_at           timestamptz  [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (customer_id) [unique]
+    (status, next_attempt_at)
+    (tenant_id, customer_id)
+  }
+  note: "Cola de envíos de clientes ERP -> Shopify: una fila por cliente (vive en una sola tienda), se envía su estado ACTUAL. Eliminado en el ERP = se elimina en la tienda (Shopify no elimina clientes con pedidos)."
 }
 
 Table product_shop_listings {

@@ -13,6 +13,8 @@ export default function NavigationSkeleton({ path }: { path: string }) {
   if (section === 'products') return <ListPageSkeleton title="h5" filters={1} columns={5} rows={6} />;
   if (section === 'products/collections') return <ListPageSkeleton title="h5" filters={1} columns={4} rows={6} />;
   if (/^products\/(collections\/)?(new|\d+)$/.test(section)) return <ProductFormSkeleton />;
+  if (section === 'customers') return <ListPageSkeleton title="h5" filters={1} columns={5} rows={6} />;
+  if (/^customers\/(new|\d+)$/.test(section)) return <ProductFormSkeleton />;
   if (scope === 'settings' || section === 'inventory') return <ListPageSkeleton title="h5" />;
   // Secciones que aún no tienen listado: solo el encabezado.
   return (

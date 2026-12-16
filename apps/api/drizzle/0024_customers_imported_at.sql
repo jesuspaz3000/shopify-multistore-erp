@@ -1,0 +1,1 @@
+ALTER TABLE "shopify_sync_states" ADD COLUMN "customers_imported_at" timestamp with time zone;

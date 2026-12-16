@@ -19,7 +19,8 @@ describe('dominio y permisos de Shopify', () => {
   });
 
   it('write_* cubre su read_*; informa los que faltan', () => {
-    expect(missingShopifyScopes(['write_products', 'write_inventory', 'read_locations', 'write_files', 'write_publications'])).toEqual([]);
+    expect(missingShopifyScopes(['write_products', 'write_inventory', 'read_locations', 'write_files', 'write_publications', 'write_customers'])).toEqual([]);
+    expect(missingShopifyScopes(['write_products', 'write_inventory', 'read_locations', 'write_files', 'write_publications'])).toEqual(['read_customers', 'write_customers']);
     expect(missingShopifyScopes(['read_products'])).toContain('write_products');
   });
 });

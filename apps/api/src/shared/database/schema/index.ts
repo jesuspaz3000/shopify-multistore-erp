@@ -6,3 +6,4 @@ export * from '../../../modules/inventory/infrastructure/persistence/inventory.s
 export * from '../../../modules/catalog/infrastructure/persistence/catalog.schema.js';
 export * from '../../../modules/sync/infrastructure/persistence/sync.schema.js';
 export * from '../../../modules/catalog/taxonomy/taxonomy.schema.js';
+export * from '../../../modules/customers/customers.schema.js';

@@ -30,6 +30,7 @@ import {
   type ShopifyCollection,
   SOURCE_SELECTIONS_QUERY,
 } from '../collections/shopify-collection.queries.js';
+import { ShopifyCustomerImportService } from '../customers/shopify-customer-import.service.js';
 import { ShopifyConnectionService } from '../shopify-connection.service.js';
 import {
   LOCATION_LEVELS_QUERY,
@@ -78,6 +79,7 @@ export class ShopifyImportService {
     private readonly audit: AuditService,
     private readonly taxonomy: TaxonomyService,
     private readonly collections: CollectionsService,
+    private readonly customerImporter: ShopifyCustomerImportService,
   ) {}
 
   async importShop(tenant: TenantContext, userId: number | null, shopId: number): Promise<ShopifyImportResponse> {
@@ -97,8 +99,13 @@ export class ShopifyImportService {
       // Después de los productos: cada colección se llena con los productos ya vinculados.
       const collections = await this.importCollections(tenant, userId, shopId);
       const adjusted = await this.importStock(tenant, userId, shopId, locationIds);
+      // Clientes: si la app aún no tiene permiso (o acceso a los datos protegidos), se avisa sin perder lo demás.
+      const customers = await this.customerImporter.importCustomers(tenant.tenantId, shopId).catch((error: unknown) => {
+        warn(null, `No se pudieron traer los clientes: ${error instanceof Error ? error.message : 'error desconocido'}`);
+        return null;
+      });
 
-      const result: ShopifyImportResponse = { locations, products, collections, stock: { adjusted }, warnings };
+      const result: ShopifyImportResponse = { locations, products, collections, stock: { adjusted }, customers, warnings };
       await this.audit.record({
         tenantId: tenant.tenantId,
         shopId,
@@ -107,7 +114,7 @@ export class ShopifyImportService {
         entityType: 'Shop',
         entityId: shopId,
         action: 'SHOPIFY_IMPORT',
-        changes: { locations, products, collections, stock: { adjusted } },
+        changes: { locations, products, collections, stock: { adjusted }, customers },
       });
       // La sincronización periódica sigue desde aquí (solo lo que cambie después).
       await this.repo.setCursor(tenant.tenantId, shopId, new Date(startedAt.getTime() - POLL_OVERLAP_MS));
@@ -178,7 +185,17 @@ export class ShopifyImportService {
       if (incomplete) await this.repo.markCollectionsRead(shopId);
       const locationIds = await this.repo.linkedLocations(tenantId, shopId);
       const stock = await this.importStock(tenant, null, shopId, locationIds, since);
-      return { products: products.created + products.updated, collections: collections.created + collections.updated, stock, failed: products.failed };
+      const customers = await this.customerImporter.importCustomers(tenantId, shopId, since).catch((error: unknown) => {
+        this.logger.warn(`Sincronización de la tienda ${shopId}: no se pudieron traer los clientes: ${error instanceof Error ? error.message : 'error desconocido'}`);
+        return null;
+      });
+      return {
+        products: products.created + products.updated,
+        collections: collections.created + collections.updated,
+        stock,
+        customers: customers ? customers.created + customers.updated : 0,
+        failed: products.failed,
+      };
     } finally {
       this.running.delete(shopId);
     }

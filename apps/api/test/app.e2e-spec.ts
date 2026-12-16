@@ -12,6 +12,7 @@ import { shops } from './../src/modules/shops/shops.schema.js';
 import { ShopifyConnectionService } from './../src/modules/shopify/index.js';
 import { ShopifyPollService } from './../src/modules/shopify/poll/shopify-poll.service.js';
 import { ShopifyCollectionPushService } from '../src/modules/shopify/collections/shopify-collection-push.service.js';
+import { ShopifyCustomerPushService } from '../src/modules/shopify/customers/shopify-customer-push.service.js';
 import { ShopifyProductPushService } from './../src/modules/shopify/product-push/shopify-product-push.service.js';
 import { ShopifyStockPushService } from './../src/modules/shopify/stock-push/shopify-stock-push.service.js';
 import { shopifyStockPushes } from './../src/modules/sync/infrastructure/persistence/sync.schema.js';
@@ -194,7 +195,7 @@ describe('API (e2e)', () => {
       const calls: string[] = [];
       let tokenCounter = 0;
       let shopName = 'Yisus Store';
-      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications';
+      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers';
       vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
         if (!url.includes('.myshopify.com')) return realFetch(input, init);
@@ -617,6 +618,7 @@ describe('API (e2e)', () => {
           products: { total: 2, created: 2, updated: 0, unchanged: 0, failed: 0 },
           collections: { total: 2, created: 2, updated: 0 },
           stock: { adjusted: 3 }, // -2 en Shopify queda en 0 en el ERP (sin movimiento)
+          customers: null, // la app no tiene permiso para leer clientes
           warnings: [{ product: 'Taza', message: expect.stringMatching(/categoría/) }],
         });
         expect(imageDownloads).toBe(1);
@@ -1056,6 +1058,205 @@ describe('API (e2e)', () => {
         // Desconectada no se importa.
         await a.agent.delete(`${t}/shops/${shop.id}/shopify`).expect(200);
         await a.agent.post(importUrl).expect(409);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('clientes: importar y sincronizar desde Shopify, crear, editar y eliminar (también en la tienda), aislados por empresa', async () => {
+      const a = await registerCompany('Empresa Clientes E2E');
+      const b = await registerCompany('Otra Empresa Clientes E2E');
+      const t = `/tenants/${a.slug}`;
+      const domain = `e2e-clientes-${Date.now()}.myshopify.com`;
+      const gid = (type: string, n: number) => `gid://shopify/${type}/${n}`;
+      const page = <T,>(nodes: T[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
+      const scopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers';
+
+      type Address = { id: string; firstName: string | null; lastName: string | null; company: string | null; address1: string | null; address2: string | null; city: string | null; province: string | null; provinceCode: string | null; country: string | null; countryCodeV2: string | null; zip: string | null; phone: string | null };
+      type Remote = { id: string; firstName: string | null; lastName: string | null; email: string | null; phone: string | null; note: string | null; tags: string[]; orders: number; spent: string; updatedAt: string; emailState: string; smsState: string; addresses: Address[]; defaultId: string | null };
+      let seq = 100;
+      const address = (city: string, country: string, extra: Partial<Address> = {}): Address => ({
+        id: gid('MailingAddress', ++seq), firstName: null, lastName: null, company: null, address1: 'Calle 1', address2: null, city, province: null, provinceCode: null, country: null, countryCodeV2: country, zip: null, phone: null, ...extra,
+      });
+      const ottawa = address('Ottawa', 'CA');
+      const remote: Remote[] = [
+        { id: gid('Customer', 1), firstName: 'Karine', lastName: 'Ruby', email: 'karine@example.com', phone: null, note: null, tags: ['VIP'], orders: 3, spent: '120.50', updatedAt: '2026-12-01T10:00:00Z', emailState: 'SUBSCRIBED', smsState: 'NEVER_SUBSCRIBED', addresses: [ottawa], defaultId: ottawa.id },
+        { id: gid('Customer', 2), firstName: 'Ayumu', lastName: 'Hirano', email: null, phone: '+81312345678', note: null, tags: [], orders: 0, spent: '0.0', updatedAt: '2026-12-01T10:00:00Z', emailState: 'NOT_SUBSCRIBED', smsState: 'NEVER_SUBSCRIBED', addresses: [], defaultId: null },
+      ];
+      const node = (c: Remote) => ({
+        id: c.id, legacyResourceId: c.id.split('/').pop(), firstName: c.firstName, lastName: c.lastName,
+        displayName: [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c.phone || '', locale: 'es', note: c.note, tags: c.tags,
+        state: 'DISABLED', verifiedEmail: true, taxExempt: false, taxExemptions: [], numberOfOrders: String(c.orders),
+        amountSpent: { amount: c.spent, currencyCode: 'PEN' }, updatedAt: c.updatedAt,
+        defaultEmailAddress: c.email ? { emailAddress: c.email, marketingState: c.emailState, marketingOptInLevel: 'SINGLE_OPT_IN', marketingUpdatedAt: null } : null,
+        defaultPhoneNumber: c.phone ? { phoneNumber: c.phone, smsMarketingConsent: { state: c.smsState, optInLevel: 'SINGLE_OPT_IN', collectedFrom: 'OTHER', updatedAt: null } } : null,
+        defaultAddress: c.defaultId ? { id: c.defaultId } : null,
+        addressesV2: { nodes: c.addresses },
+      });
+      const find = (id: string) => remote.find((c) => c.id === id);
+      // Cada cambio en la tienda queda con la hora actual (la sincronización busca desde la última revisión).
+      const touch = (c: Remote) => (c.updatedAt = new Date(Math.max(Date.now(), Date.parse(c.updatedAt) + 1000)).toISOString());
+      const mutations: { name: string; variables: Record<string, unknown> }[] = [];
+
+      const realFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (!url.includes('.myshopify.com')) return realFetch(input, init);
+        const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        if (url.endsWith('/admin/oauth/access_token')) return json({ access_token: 'shpat_clientes', scope: scopes, expires_in: 86399 });
+        const { query, variables } = JSON.parse(init?.body as string) as { query: string; variables: Record<string, any> };
+        const name = /(?:query|mutation) (\w+)/.exec(query)?.[1] ?? '';
+        if (query.trimStart().startsWith('mutation')) mutations.push({ name, variables });
+        if (name === 'ImportCustomers') {
+          const since = /updated_at:>'([^']+)'/.exec(variables.query ?? '')?.[1];
+          return json({ data: { customers: page(remote.filter((c) => !since || c.updatedAt > since).map(node)) } });
+        }
+        if (name === 'Customer') {
+          const c = find(variables.id);
+          return json({ data: { customer: c ? node(c) : null } });
+        }
+        if (name === 'CustomerCreate') {
+          const i = variables.input;
+          const c: Remote = { id: gid('Customer', ++seq), firstName: i.firstName, lastName: i.lastName, email: i.email, phone: i.phone, note: i.note, tags: i.tags, orders: 0, spent: '0.0', updatedAt: '2026-12-02T10:00:00Z', emailState: i.emailMarketingConsent?.marketingState ?? 'NOT_SUBSCRIBED', smsState: i.smsMarketingConsent?.marketingState ?? 'NEVER_SUBSCRIBED', addresses: [], defaultId: null };
+          remote.push(c);
+          return json({ data: { customerCreate: { customer: node(c), userErrors: [] } } });
+        }
+        if (name === 'CustomerUpdate') {
+          const { id, ...rest } = variables.input;
+          const c = find(id)!;
+          Object.assign(c, { firstName: rest.firstName, lastName: rest.lastName, email: rest.email, phone: rest.phone, note: rest.note, tags: rest.tags });
+          touch(c);
+          return json({ data: { customerUpdate: { customer: node(c), userErrors: [] } } });
+        }
+        if (name === 'CustomerAddressCreate' || name === 'CustomerAddressUpdate') {
+          const c = find(variables.customerId)!;
+          const a = variables.address;
+          const values = { firstName: a.firstName, lastName: a.lastName, company: a.company, address1: a.address1, address2: a.address2, city: a.city, provinceCode: a.provinceCode ?? null, countryCodeV2: a.countryCode, zip: a.zip, phone: a.phone };
+          let saved = c.addresses.find((x) => x.id === variables.addressId);
+          if (saved) Object.assign(saved, values);
+          else c.addresses.push((saved = { ...address(a.city, a.countryCode), ...values }));
+          if (variables.setAsDefault) c.defaultId = saved.id;
+          touch(c);
+          return json({ data: { [name === 'CustomerAddressCreate' ? 'customerAddressCreate' : 'customerAddressUpdate']: { address: { id: saved.id }, userErrors: [] } } });
+        }
+        if (name === 'CustomerAddressDelete') {
+          const c = find(variables.customerId)!;
+          c.addresses = c.addresses.filter((x) => x.id !== variables.addressId);
+          return json({ data: { customerAddressDelete: { deletedAddressId: variables.addressId, userErrors: [] } } });
+        }
+        if (name === 'CustomerEmailConsent') {
+          find(variables.input.customerId)!.emailState = variables.input.emailMarketingConsent.marketingState;
+          return json({ data: { customerEmailMarketingConsentUpdate: { userErrors: [] } } });
+        }
+        if (name === 'CustomerDelete') {
+          const i = remote.findIndex((c) => c.id === variables.input.id);
+          if (remote[i].orders > 0) return json({ data: { customerDelete: { deletedCustomerId: null, userErrors: [{ field: ['id'], message: 'Customer can’t be deleted because they have orders' }] } } });
+          remote.splice(i, 1);
+          return json({ data: { customerDelete: { deletedCustomerId: variables.input.id, userErrors: [] } } });
+        }
+        // Productos, colecciones y ubicaciones: la tienda no tiene.
+        if (name.startsWith('Import')) return json({ data: { products: page([]), collections: page([]), locations: page([]) } });
+        return json({
+          data: {
+            shop: {
+              id: 'gid://shopify/Shop/555', name: 'Tienda Clientes', email: 'owner@example.com', contactEmail: null, currencyCode: 'PEN',
+              enabledPresentmentCurrencies: ['PEN'], ianaTimezone: 'America/Lima', myshopifyDomain: domain, taxesIncluded: true,
+              primaryDomain: { host: domain }, plan: { publicDisplayName: 'Development' }, shopAddress: { countryCodeV2: 'PE' }, currencyFormats: { moneyFormat: 'S/ {{amount}}' },
+            },
+            currentAppInstallation: { accessScopes: scopes.split(',').map((handle) => ({ handle })) },
+          },
+        });
+      });
+
+      try {
+        const shop = (await a.agent.post(`${t}/shops/connect`).send({ myshopifyDomain: domain, clientId: 'cid', clientSecret: 'shpss_x' }).expect(201)).body;
+        expect(shop.shopify.missingScopes).toEqual([]);
+        const pusher = app.get(ShopifyCustomerPushService);
+
+        // Importar: trae los clientes con su dirección y suscripción.
+        const imported = (await a.agent.post(`${t}/shops/${shop.id}/shopify/import`).expect(200)).body;
+        expect(imported.customers).toEqual({ total: 2, created: 2, updated: 0 });
+        const list = (await a.agent.get(`${t}/customers`).expect(200)).body;
+        expect(list.total).toBe(2);
+        const karine = list.items.find((c: { displayName: string }) => c.displayName === 'Karine Ruby');
+        expect(karine).toMatchObject({ email: 'karine@example.com', emailMarketingState: 'SUBSCRIBED', city: 'Ottawa', countryCode: 'CA', numberOfOrders: 3, amountSpent: '120.50', currency: 'PEN', shop: { id: shop.id } });
+        expect((await a.agent.get(`${t}/customers?q=hirano`).expect(200)).body.items.map((c: { phone: string }) => c.phone)).toEqual(['+81312345678']);
+        expect((await a.agent.get(`${t}/customers?shop=${shop.handle}`).expect(200)).body.total).toBe(2);
+
+        // Validación: sin datos, teléfono inválido o suscribir sin email.
+        await a.agent.post(`${t}/customers`).send({}).expect(400);
+        expect((await a.agent.post(`${t}/customers`).send({ firstName: 'X', phone: '987654321' }).expect(400)).body.message).toEqual([expect.stringMatching(/^phone: .*internacional/)]);
+        await a.agent.post(`${t}/customers`).send({ firstName: 'X', emailMarketing: true }).expect(400);
+
+        // Crear en la tienda: se envía a Shopify con su dirección predeterminada y la suscripción.
+        const ana = (
+          await a.agent
+            .post(`${t}/customers`)
+            .send({
+              shopId: shop.id, firstName: 'Ana', lastName: 'Pérez', email: 'ANA@example.com', phone: '+51 987 654 321', emailMarketing: true, tags: ['Mayorista', 'mayorista'],
+              addresses: [{ address1: 'Av. Lima 1', city: 'Lima', countryCode: 'pe', isDefault: true }],
+            })
+            .expect(201)
+        ).body;
+        expect(ana).toMatchObject({ displayName: 'Ana Pérez', email: 'ana@example.com', phone: '+51987654321', tags: ['mayorista'], emailMarketingState: 'SUBSCRIBED', linked: false, shopify: { status: 'pending' } });
+        expect(await pusher.processDue()).toBe(1);
+        const create = mutations.find((m) => m.name === 'CustomerCreate')!;
+        expect(create.variables.input).toMatchObject({ firstName: 'Ana', email: 'ana@example.com', emailMarketingConsent: { marketingState: 'SUBSCRIBED' } });
+        const anaRemote = remote.at(-1)!;
+        expect(anaRemote.addresses).toHaveLength(1);
+        expect(anaRemote.defaultId).toBe(anaRemote.addresses[0].id);
+        const anaSaved = (await a.agent.get(`${t}/customers/${ana.id}`).expect(200)).body;
+        expect(anaSaved).toMatchObject({ linked: true, shopify: { status: 'done' } });
+
+        // Editar: otra dirección predeterminada, quitar la anterior y desuscribir. Con versión vieja: 409.
+        const edit = {
+          firstName: 'Ana María', lastName: 'Pérez', email: 'ana@example.com', phone: '+51987654321', emailMarketing: false, tags: [],
+          addresses: [{ address1: 'Jr. Cusco 2', city: 'Cusco', countryCode: 'PE', isDefault: true }], version: anaSaved.version,
+        };
+        const updated = (await a.agent.put(`${t}/customers/${ana.id}`).send(edit).expect(200)).body;
+        expect(updated).toMatchObject({ displayName: 'Ana María Pérez', emailMarketingState: 'UNSUBSCRIBED', addresses: [{ city: 'Cusco', isDefault: true }] });
+        await a.agent.put(`${t}/customers/${ana.id}`).send(edit).expect(409);
+        mutations.length = 0;
+        await pusher.processDue();
+        expect(mutations.map((m) => m.name).sort()).toEqual(['CustomerAddressCreate', 'CustomerAddressDelete', 'CustomerEmailConsent', 'CustomerUpdate']);
+        expect(anaRemote).toMatchObject({ firstName: 'Ana María', emailState: 'UNSUBSCRIBED' });
+        expect(anaRemote.addresses.map((x) => x.city)).toEqual(['Cusco']);
+
+        // Un cambio en Shopify llega con "Sincronizar"; uno del ERP aún sin enviar no se pisa.
+        Object.assign(remote[0], { note: 'Prefiere envíos por la tarde' });
+        touch(remote[0]);
+        const ayumuId = list.items.find((c: { displayName: string }) => c.displayName === 'Ayumu Hirano').id;
+        const ayumu = (await a.agent.get(`${t}/customers/${ayumuId}`).expect(200)).body;
+        await a.agent.put(`${t}/customers/${ayumuId}`).send({ firstName: 'Ayumu', lastName: 'Hirano ERP', phone: ayumu.phone, version: ayumu.version }).expect(200);
+        Object.assign(remote[1], { lastName: 'Hirano Shopify' });
+        touch(remote[1]);
+        const synced = (await a.agent.post(`${t}/shops/${shop.id}/shopify/sync`).expect(200)).body;
+        expect(synced.result.customers).toBe(1);
+        expect((await a.agent.get(`${t}/customers/${karine.id}`).expect(200)).body.note).toBe('Prefiere envíos por la tarde');
+        expect((await a.agent.get(`${t}/customers/${ayumuId}`).expect(200)).body.lastName).toBe('Hirano ERP');
+
+        // Cliente solo del ERP: no se envía a ninguna tienda.
+        const local = (await a.agent.post(`${t}/customers`).send({ firstName: 'Mostrador' }).expect(201)).body;
+        expect(local).toMatchObject({ shop: null, shopify: null, currency: 'USD' });
+
+        // Otra empresa no ve ni toca estos clientes.
+        await b.agent.get(`/tenants/${b.slug}/customers/${ana.id}`).expect(404);
+        await b.agent.put(`/tenants/${b.slug}/customers/${ana.id}`).send(edit).expect(404);
+        expect((await b.agent.get(`/tenants/${b.slug}/customers`).expect(200)).body.total).toBe(0);
+
+        // Eliminar: uno con pedidos no (como Shopify); el resto también se elimina en la tienda.
+        expect((await a.agent.delete(`${t}/customers/${karine.id}`).expect(409)).body.message).toMatch(/pedidos/);
+        await a.agent.delete(`${t}/customers/${ana.id}`).expect(204);
+        await a.agent.post(`${t}/customers/bulk-delete`).send({ ids: [local.id] }).expect(200);
+        await pusher.processDue();
+        expect(remote.some((c) => c.id === anaRemote.id)).toBe(false);
+        await a.agent.get(`${t}/customers/${ana.id}`).expect(404);
+
+        // Reimportar todo: el que se eliminó en Shopify también sale del ERP.
+        await pusher.processDue();
+        remote.splice(1, 1);
+        await a.agent.post(`${t}/shops/${shop.id}/shopify/import`).expect(200);
+        expect((await a.agent.get(`${t}/customers`).expect(200)).body.items.map((c: { displayName: string }) => c.displayName)).toEqual(['Karine Ruby']);
       } finally {
         vi.unstubAllGlobals();
       }

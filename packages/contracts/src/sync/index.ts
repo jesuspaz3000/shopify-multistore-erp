@@ -14,6 +14,8 @@ export type ShopifyImportResponse = {
   collections: { total: number; created: number; updated: number };
   /** Niveles de stock (variante + bodega) que cambiaron para igualar a Shopify. */
   stock: { adjusted: number };
+  /** Clientes de la tienda (null = la app aún no tiene permiso para leerlos). */
+  customers: { total: number; created: number; updated: number } | null;
   warnings: ShopifyImportWarning[];
 };
 

@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { envSchema } from './config/env.schema.js';
 import { AuditModule } from './modules/audit/index.js';
 import { CatalogModule } from './modules/catalog/index.js';
+import { CustomersModule } from './modules/customers/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { InventoryModule } from './modules/inventory/index.js';
 import { ShopifyModule } from './modules/shopify/index.js';
@@ -27,6 +28,7 @@ import { RateLimitModule } from './shared/http/rate-limit.js';
     ShopifyModule,
     InventoryModule,
     CatalogModule,
+    CustomersModule,
   ],
 })
 export class AppModule {}
