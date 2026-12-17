@@ -1,14 +1,15 @@
 'use client';
 
 import BarChartIcon from '@mui/icons-material/BarChart';
-import CampaignIcon from '@mui/icons-material/Campaign';
 import DashboardIcon from '@mui/icons-material/Dashboard';
 import InventoryIcon from '@mui/icons-material/Inventory2';
 import LocalShippingIcon from '@mui/icons-material/LocalShipping';
 import PeopleIcon from '@mui/icons-material/People';
+import PercentIcon from '@mui/icons-material/Percent';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
 import SellIcon from '@mui/icons-material/Sell';
 import SettingsIcon from '@mui/icons-material/Settings';
+import SpeedIcon from '@mui/icons-material/Speed';
 import SyncIcon from '@mui/icons-material/Sync';
 import Collapse from '@mui/material/Collapse';
 import List from '@mui/material/List';
@@ -26,7 +27,8 @@ const ICONS: Record<NavIcon, React.ElementType> = {
   orders: ReceiptLongIcon,
   customers: PeopleIcon,
   fulfillment: LocalShippingIcon,
-  marketing: CampaignIcon,
+  growth: SpeedIcon,
+  discounts: PercentIcon,
   reports: BarChartIcon,
   sync: SyncIcon,
   settings: SettingsIcon,

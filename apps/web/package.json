@@ -17,6 +17,7 @@
     "@mui/icons-material": "^9.6.0",
     "@mui/material": "^9.6.0",
     "@mui/material-nextjs": "^9.6.0",
+    "@mui/x-charts": "^9.19.0",
     "@next/env": "16.4.6",
     "@tiptap/pm": "^3.35.1",
     "@tiptap/react": "^3.35.1",

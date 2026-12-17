@@ -43,6 +43,7 @@ export class ShopsRepository {
   options(tenantId: number, onlyIds: number[] | null, tx: Executor = this.db) {
     return tx
       .select({ id: shops.id, handle: shops.handle, name: shops.name, connected: sql<boolean>`${shops.status} = 'installed'`, domain: sql<string | null>`coalesce(${shops.primaryDomain}, ${shops.myshopifyDomain})`,
+        myshopifyDomain: shops.myshopifyDomain,
         customersAccess: sql<boolean>`coalesce(${shops.grantedScopes} && array['read_customers', 'write_customers']::text[], false)`,
       })
       .from(shops)

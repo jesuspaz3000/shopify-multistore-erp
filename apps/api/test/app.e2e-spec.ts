@@ -197,7 +197,7 @@ describe('API (e2e)', () => {
       const calls: string[] = [];
       let tokenCounter = 0;
       let shopName = 'Yisus Store';
-      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts';
+      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts,read_reports,write_marketing_events';
       vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
         if (!url.includes('.myshopify.com')) return realFetch(input, init);
@@ -1072,7 +1072,7 @@ describe('API (e2e)', () => {
       const domain = `e2e-clientes-${Date.now()}.myshopify.com`;
       const gid = (type: string, n: number) => `gid://shopify/${type}/${n}`;
       const page = <T,>(nodes: T[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
-      const scopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts';
+      const scopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts,read_reports,write_marketing_events';
 
       // Shopify B2B: Karine es contacto principal de Snowdevil y puede "Ordering only" en su sede. Y tiene crédito.
       const hq: Record<string, any> = {
@@ -1193,6 +1193,21 @@ describe('API (e2e)', () => {
           };
         };
         const ok = (field: string, payload: Record<string, unknown>) => json({ data: { [field]: { ...payload, userErrors: [] } } });
+        // Crecimiento: ShopifyQL (mismas columnas que devuelve Shopify; valores como texto).
+        if (name === 'GrowthShopifyql') {
+          const q: string = variables.query;
+          const m = 'campaign_last_non_direct_click';
+          const rows = q.includes('TIMESERIES')
+            ? [{ day: '2026-12-16', [`${m}_total_sales`]: '50.5', [`${m}_order_count`]: '2', comparison_day__previous_period: '2026-12-08', [`comparison_${m}_total_sales__previous_period`]: '20', [`comparison_${m}_order_count__previous_period`]: '1' }]
+            : q.startsWith('FROM sessions') && q.includes('traffic_type')
+              ? [{ traffic_type: 'direct', sessions: '6', comparison_sessions__previous_period: '3' }, { traffic_type: 'paid', sessions: '4', comparison_sessions__previous_period: '0' }]
+              : q.includes('traffic_type')
+                ? [{ traffic_type: 'paid', [`${m}_total_sales`]: '50.5', [`${m}_order_count`]: '2' }]
+                : q.startsWith('FROM sessions')
+                  ? [{ referring_channel: 'direct', sessions: '6' }, { referring_channel: 'social', sessions: '4' }]
+                  : [{ referring_channel: 'social', [`${m}_total_sales`]: '50.5', [`${m}_order_count`]: '2' }];
+          return json({ data: { shopifyqlQuery: { tableData: { columns: [], rows }, parseErrors: [] } } });
+        }
         if (name === 'CompanyRoles') return json({ data: { company: { id: variables.id, contactRoles: { nodes: Object.entries(roleNames).map(([id, n]) => ({ id, name: n })) } } } });
         if (name === 'CompanyCreate') {
           const i = variables.input;
@@ -1356,6 +1371,23 @@ describe('API (e2e)', () => {
         const shop = (await a.agent.post(`${t}/shops/connect`).send({ myshopifyDomain: domain, clientId: 'cid', clientSecret: 'shpss_x' }).expect(201)).body;
         expect(shop.shopify.missingScopes).toEqual([]);
         const pusher = app.get(ShopifyCustomerPushService);
+
+        // Crecimiento: ventas atribuidas contra el periodo anterior, sesiones por tipo de tráfico y por canal.
+        const growth = (await a.agent.get(`${t}/growth?range=7d`).expect(200)).body;
+        expect(growth).toMatchObject({
+          range: '7d', model: 'last_non_direct_click', granularity: 'day', currency: 'PEN', timezone: 'America/Lima',
+          shops: { included: [{ id: shop.id, name: 'Tienda Clientes' }], missingScope: [], otherCurrency: [], failed: [] },
+          sales: { total: 50.5, previousTotal: 20, orders: 2, previousOrders: 1, series: [{ at: '2026-12-16', previousAt: '2026-12-08', sales: 50.5, previousSales: 20, orders: 2 }] },
+          sessions: { total: 10, previousTotal: 3 },
+        });
+        expect(growth.traffic).toEqual([
+          { type: 'direct', sessions: 6, previousSessions: 3, sales: 0, orders: 0 },
+          { type: 'paid', sessions: 4, previousSessions: 0, sales: 50.5, orders: 2 },
+        ]);
+        expect(growth.channels.map((c: { channel: string }) => c.channel)).toEqual(['direct', 'social']);
+        // Periodo o modelo desconocidos usan los de siempre; una tienda que no existe es 404.
+        expect((await a.agent.get(`${t}/growth?shop=${shop.handle}&range=x&model=y`).expect(200)).body).toMatchObject({ range: '30d', model: 'last_non_direct_click' });
+        await a.agent.get(`${t}/growth?shop=no-existe`).expect(404);
 
         // Importar: trae los clientes con su dirección y suscripción.
         const imported = (await a.agent.post(`${t}/shops/${shop.id}/shopify/import`).expect(200)).body;

@@ -1,2 +1,2 @@
-// API publica de colecciones y descuentos.
-export {};
+// API pública del módulo de marketing (Crecimiento).
+export { MarketingModule } from './marketing.module.js';

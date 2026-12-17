@@ -9,7 +9,8 @@ export type NavIcon =
   | 'orders'
   | 'customers'
   | 'fulfillment'
-  | 'marketing'
+  | 'growth'
+  | 'discounts'
   | 'reports'
   | 'sync'
   | 'settings';
@@ -53,9 +54,19 @@ export const NAVIGATION: NavSection[] = [
     ],
   },
   {
-    title: 'Crecimiento',
+    title: 'Marketing',
     items: [
-      { label: 'Marketing', segment: 'marketing/discounts', icon: 'marketing' },
+      {
+        label: 'Crecimiento',
+        segment: 'growth',
+        icon: 'growth',
+        children: [
+          { label: 'Atribución', segment: 'growth/attribution' },
+          { label: 'Autopilot', segment: 'growth/autopilot' },
+          { label: 'Campañas', segment: 'growth/campaigns' },
+        ],
+      },
+      { label: 'Descuentos', segment: 'marketing/discounts', icon: 'discounts' },
       { label: 'Reportes', segment: 'reports', icon: 'reports' },
     ],
   },

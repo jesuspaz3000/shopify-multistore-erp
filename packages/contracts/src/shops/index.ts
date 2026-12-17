@@ -79,6 +79,10 @@ export const SHOPIFY_REQUIRED_SCOPES = [
   'read_customers',
   'write_customers',
   'read_store_credit_accounts',
+  // Crecimiento: informes (ShopifyQL) y campañas de marketing.
+  'read_reports',
+  'read_marketing_events',
+  'write_marketing_events',
 ] as const;
 
 export function missingShopifyScopes(granted: readonly string[]): string[] {
@@ -170,4 +174,14 @@ export type ShopifyLastSync = {
  * `domain`: dominio público de la tienda (el principal o el .myshopify.com), para mostrar URLs.
  * `customersAccess`: la app tiene permiso para leer sus clientes (read_customers o write_customers).
  */
-export type ShopOptionResponse = { id: number; handle: string; name: string; connected: boolean; domain: string | null; customersAccess: boolean };
+export type ShopOptionResponse = {
+  id: number;
+  handle: string;
+  name: string;
+  connected: boolean;
+  /** Dominio público (o el myshopify si no tiene). */
+  domain: string | null;
+  /** algo.myshopify.com: para los enlaces al admin de Shopify. */
+  myshopifyDomain: string | null;
+  customersAccess: boolean;
+};
