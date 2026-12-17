@@ -83,6 +83,9 @@ export const SHOPIFY_REQUIRED_SCOPES = [
   'read_reports',
   'read_marketing_events',
   'write_marketing_events',
+  // Descuentos.
+  'read_discounts',
+  'write_discounts',
 ] as const;
 
 export function missingShopifyScopes(granted: readonly string[]): string[] {
@@ -183,5 +186,8 @@ export type ShopOptionResponse = {
   domain: string | null;
   /** algo.myshopify.com: para los enlaces al admin de Shopify. */
   myshopifyDomain: string | null;
+  /** Moneda y zona horaria de la tienda (montos y fechas en los formularios). */
+  currencyCode: string;
+  ianaTimezone: string | null;
   customersAccess: boolean;
 };

@@ -197,7 +197,7 @@ describe('API (e2e)', () => {
       const calls: string[] = [];
       let tokenCounter = 0;
       let shopName = 'Yisus Store';
-      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts,read_reports,write_marketing_events';
+      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts,read_reports,write_marketing_events,write_discounts';
       vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
         if (!url.includes('.myshopify.com')) return realFetch(input, init);
@@ -1072,7 +1072,7 @@ describe('API (e2e)', () => {
       const domain = `e2e-clientes-${Date.now()}.myshopify.com`;
       const gid = (type: string, n: number) => `gid://shopify/${type}/${n}`;
       const page = <T,>(nodes: T[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
-      const scopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts,read_reports,write_marketing_events';
+      const scopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts,read_reports,write_marketing_events,write_discounts';
 
       // Shopify B2B: Karine es contacto principal de Snowdevil y puede "Ordering only" en su sede. Y tiene crédito.
       const hq: Record<string, any> = {
@@ -1151,6 +1151,27 @@ describe('API (e2e)', () => {
       const touch = (c: Remote) => (c.updatedAt = new Date(Math.max(Date.now(), Date.parse(c.updatedAt) + 1000)).toISOString());
       const mutations: { name: string; variables: Record<string, unknown> }[] = [];
 
+      // ---------- descuentos en Shopify ----------
+      type DNode = { id: string; discount: Record<string, any> };
+      const discountNode = (n: number, i: Record<string, any>): DNode => ({
+        id: gid('DiscountCodeNode', n),
+        discount: {
+          __typename: 'DiscountCodeBasic', title: i.title, status: 'ACTIVE', summary: 'Resumen', startsAt: i.startsAt, endsAt: i.endsAt ?? null,
+          createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), asyncUsageCount: 0, discountClasses: ['ORDER'], tags: i.tags ?? [],
+          combinesWith: i.combinesWith, context: { __typename: 'DiscountBuyerSelectionAll' }, codes: { nodes: [{ code: i.code }] }, codesCount: { count: 1 },
+          usageLimit: i.usageLimit ?? null, appliesOncePerCustomer: i.appliesOncePerCustomer ?? false, totalSales: null,
+          minimumRequirement: i.minimumRequirement?.subtotal?.greaterThanOrEqualToSubtotal
+            ? { __typename: 'DiscountMinimumSubtotal', greaterThanOrEqualToSubtotal: { amount: i.minimumRequirement.subtotal.greaterThanOrEqualToSubtotal } }
+            : null,
+          customerGets: {
+            appliesOnOneTimePurchase: true, appliesOnSubscription: false, items: { __typename: 'AllDiscountItems', allItems: true },
+            value: i.customerGets.value.percentage != null
+              ? { __typename: 'DiscountPercentage', percentage: i.customerGets.value.percentage }
+              : { __typename: 'DiscountAmount', amount: { amount: i.customerGets.value.discountAmount.amount }, appliesOnEachItem: false },
+          },
+        },
+      });
+      const discountNodes: DNode[] = [];
       const realFetch = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
@@ -1193,6 +1214,31 @@ describe('API (e2e)', () => {
           };
         };
         const ok = (field: string, payload: Record<string, unknown>) => json({ data: { [field]: { ...payload, userErrors: [] } } });
+        // Descuentos: una tienda con un descuento con código; el ERP los lee y guarda directamente en Shopify.
+        if (name === 'DiscountsList') return json({ data: { discountNodes: page(discountNodes) } });
+        if (name === 'DiscountDetail') return json({ data: { discountNode: discountNodes.find((n) => n.id === variables.id) ?? null } });
+        if (name === 'DiscountCreate') {
+          const i = variables.input;
+          if (i.code === 'REPETIDO') return json({ data: { result: { node: null, userErrors: [{ field: ['basicCodeDiscount', 'code'], message: 'Code must be unique. Please try a different code.' }] } } });
+          const node = discountNode(++seq, i);
+          discountNodes.unshift(node);
+          return json({ data: { result: { node: { id: node.id }, userErrors: [] } } });
+        }
+        if (name === 'DiscountUpdate') {
+          const n = discountNodes.find((x) => x.id === variables.id)!;
+          Object.assign(n.discount, discountNode(0, variables.input).discount, { createdAt: n.discount.createdAt });
+          return json({ data: { result: { node: { id: n.id }, userErrors: [] } } });
+        }
+        if (name === 'DiscountAction') {
+          const i = discountNodes.findIndex((x) => x.id === variables.id);
+          if (i < 0) return json({ data: { result: { userErrors: [{ field: ['id'], message: 'Discount does not exist' }] } } });
+          if (query.includes('Delete')) discountNodes.splice(i, 1);
+          else discountNodes[i]!.discount.status = query.includes('Deactivate') ? 'EXPIRED' : 'ACTIVE';
+          return json({ data: { result: { userErrors: [] } } });
+        }
+        if (name === 'DiscountLookupProducts') {
+          return json({ data: { products: { nodes: [{ id: gid('Product', 900), title: 'Tabla', featuredMedia: null, variantsCount: { count: 2 }, variants: { nodes: [{ id: gid('ProductVariant', 901), title: 'S' }, { id: gid('ProductVariant', 902), title: 'M' }] } }] } } });
+        }
         // Crecimiento: ShopifyQL (mismas columnas que devuelve Shopify; valores como texto).
         if (name === 'GrowthShopifyql') {
           const q: string = variables.query;
@@ -1388,6 +1434,42 @@ describe('API (e2e)', () => {
         // Periodo o modelo desconocidos usan los de siempre; una tienda que no existe es 404.
         expect((await a.agent.get(`${t}/growth?shop=${shop.handle}&range=x&model=y`).expect(200)).body).toMatchObject({ range: '30d', model: 'last_non_direct_click' });
         await a.agent.get(`${t}/growth?shop=no-existe`).expect(404);
+
+        // Descuentos: crear, leer, editar, filtrar, desactivar y eliminar, siempre directamente en Shopify.
+        const orderDiscount = {
+          method: 'CODE', code: 'VERANO10', details: { type: 'ORDER', value: { kind: 'PERCENTAGE', percentage: 10 }, minimum: { kind: 'SUBTOTAL', amount: 50 } },
+          eligibility: { kind: 'ALL' }, combinesWith: { product: true, order: false, shipping: true }, usageLimit: null, oncePerCustomer: false,
+          startsAt: '2026-12-17T20:20:00.000Z', endsAt: null, tags: [],
+        };
+        const discount1 = (await a.agent.post(`${t}/discounts`).send({ shopId: shop.id, discount: orderDiscount }).expect(201)).body;
+        expect(discount1).toMatchObject({ id: expect.stringMatching(new RegExp(`^${shop.id}-c\\d+$`)), type: 'ORDER', status: 'ACTIVE', editable: true, shop: { currency: 'PEN' } });
+        expect(discount1.discount).toMatchObject({ code: 'VERANO10', details: { value: { kind: 'PERCENTAGE', percentage: 10 }, minimum: { kind: 'SUBTOTAL', amount: 50 } } });
+        const sentDiscount = mutations.find((m) => m.name === 'DiscountCreate')!.variables.input as Record<string, any>;
+        expect(sentDiscount).toMatchObject({ code: 'VERANO10', context: { all: 'ALL' }, customerGets: { value: { percentage: 0.1 }, items: { all: true } } });
+        // Shopify rechaza un código repetido: el mensaje llega en español.
+        const dupDiscount = (await a.agent.post(`${t}/discounts`).send({ shopId: shop.id, discount: { ...orderDiscount, code: 'REPETIDO' } }).expect(400)).body;
+        expect(dupDiscount.message).toBe('Ya existe un descuento con ese código. Usa otro.');
+        await a.agent.post(`${t}/discounts`).send({ shopId: shop.id, discount: { ...orderDiscount, code: 'CON ESPACIO' } }).expect(400);
+
+        const savedDiscount = (await a.agent.put(`${t}/discounts/${discount1.id}`).send({ discount: { ...orderDiscount, code: 'VERANO15', details: { ...orderDiscount.details, value: { kind: 'AMOUNT', amount: 15, oncePerOrder: true }, minimum: { kind: 'NONE' } } } }).expect(200)).body;
+        expect(savedDiscount.discount).toMatchObject({ code: 'VERANO15', details: { value: { kind: 'AMOUNT', amount: 15 }, minimum: { kind: 'NONE' } } });
+        // Se quitó el mínimo que tenía.
+        expect(mutations.find((m) => m.name === 'DiscountUpdate')!.variables.input).toMatchObject({ minimumRequirement: { subtotal: { greaterThanOrEqualToSubtotal: null } } });
+        // No se cambia el tipo de un descuento existente.
+        await a.agent.put(`${t}/discounts/${discount1.id}`).send({ discount: { ...orderDiscount, details: { type: 'SHIPPING', countries: null, maxShippingPrice: null, minimum: { kind: 'NONE' } } } }).expect(400);
+
+        const discountList = (await a.agent.get(`${t}/discounts?q=verano`).expect(200)).body;
+        expect(discountList).toMatchObject({ total: 1, missingScope: [], failed: [], items: [{ id: discount1.id, title: 'VERANO15', method: 'CODE', type: 'ORDER', eligibility: 'ALL', shop: { id: shop.id } }] });
+        expect((await a.agent.get(`${t}/discounts?status=expired`).expect(200)).body.total).toBe(0);
+        const discountLookup = (await a.agent.get(`${t}/discounts/lookup?shopId=${shop.id}&kind=products&q=tab`).expect(200)).body;
+        expect(discountLookup).toEqual([{ id: gid('Product', 900), title: 'Tabla', subtitle: null, image: null, totalVariants: 2, variants: [{ id: gid('ProductVariant', 901), title: 'S' }, { id: gid('ProductVariant', 902), title: 'M' }] }]);
+
+        expect((await a.agent.post(`${t}/discounts/bulk`).send({ action: 'DEACTIVATE', ids: [discount1.id] }).expect(200)).body).toEqual({ affected: 1, failed: [] });
+        expect((await a.agent.get(`${t}/discounts?status=expired`).expect(200)).body.total).toBe(1);
+        expect((await a.agent.post(`${t}/discounts/bulk`).send({ action: 'DELETE', ids: [discount1.id] }).expect(200)).body).toEqual({ affected: 1, failed: [] });
+        await a.agent.get(`${t}/discounts/${discount1.id}`).expect(404);
+        await a.agent.get(`${t}/discounts/no-existe`).expect(404);
+        await a.agent.get(`${t}/discounts/999999-c1`).expect(404);
 
         // Importar: trae los clientes con su dirección y suscripción.
         const imported = (await a.agent.post(`${t}/shops/${shop.id}/shopify/import`).expect(200)).body;
