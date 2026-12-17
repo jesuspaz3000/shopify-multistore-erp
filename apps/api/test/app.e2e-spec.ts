@@ -13,6 +13,8 @@ import { ShopifyConnectionService } from './../src/modules/shopify/index.js';
 import { ShopifyPollService } from './../src/modules/shopify/poll/shopify-poll.service.js';
 import { ShopifyCollectionPushService } from '../src/modules/shopify/collections/shopify-collection-push.service.js';
 import { ShopifyCustomerPushService } from '../src/modules/shopify/customers/shopify-customer-push.service.js';
+import { ShopifyCompanyPushService } from '../src/modules/shopify/companies/shopify-company-push.service.js';
+import { ShopifySegmentPushService } from '../src/modules/shopify/segments/shopify-segment-push.service.js';
 import { ShopifyProductPushService } from './../src/modules/shopify/product-push/shopify-product-push.service.js';
 import { ShopifyStockPushService } from './../src/modules/shopify/stock-push/shopify-stock-push.service.js';
 import { shopifyStockPushes } from './../src/modules/sync/infrastructure/persistence/sync.schema.js';
@@ -195,7 +197,7 @@ describe('API (e2e)', () => {
       const calls: string[] = [];
       let tokenCounter = 0;
       let shopName = 'Yisus Store';
-      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers';
+      let grantedScopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts';
       vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
         if (!url.includes('.myshopify.com')) return realFetch(input, init);
@@ -1070,11 +1072,60 @@ describe('API (e2e)', () => {
       const domain = `e2e-clientes-${Date.now()}.myshopify.com`;
       const gid = (type: string, n: number) => `gid://shopify/${type}/${n}`;
       const page = <T,>(nodes: T[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
-      const scopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers';
+      const scopes = 'write_products,write_inventory,read_locations,write_files,write_publications,write_customers,read_store_credit_accounts';
+
+      // Shopify B2B: Karine es contacto principal de Snowdevil y puede "Ordering only" en su sede. Y tiene crédito.
+      const hq: Record<string, any> = {
+        id: gid('CompanyLocation', 1), name: 'Snowdevil HQ', externalId: null, phone: '+16135550100', locale: 'en', note: null, currency: 'CAD',
+        createdAt: '2026-11-27T09:04:00Z', updatedAt: '2026-11-27T09:04:00Z',
+        billingAddress: { recipient: null, firstName: null, lastName: null, companyName: 'Snowdevil', address1: '151 O’Connor St', address2: null, city: 'Ottawa', province: 'Ontario', zoneCode: 'ON', zip: 'K2P 2L8', countryCode: 'CA', phone: null },
+        shippingAddress: null,
+        ordersCount: { count: 2 }, totalSpent: { amount: '150.0' }, taxSettings: { taxRegistrationId: '1234567', taxExempt: false },
+        buyerExperienceConfiguration: { checkoutToDraft: false, editableShippingAddress: false, paymentTermsTemplate: { id: 'gid://shopify/PaymentTermsTemplate/4' } },
+      };
+      type RLoc = Record<string, any>;
+      type RContact = { id: string; customerId: string; title: string | null; roles: { id: string; roleId: string; locationId: string }[] };
+      type RCompany = { id: string; name: string; externalId: string | null; note: string | null; customerSince: string; createdAt: string; updatedAt: string; mainContact: { id: string } | null; ordersCount: { count: number }; totalSpent: { amount: string; currencyCode: string }; locations: RLoc[]; contacts: RContact[] };
+      // Shopify B2B en la tienda: de aquí salen la importación de empresas y las empresas de cada cliente.
+      const roleNames: Record<string, string> = { [gid('CompanyContactRole', 1)]: 'Ordering only', [gid('CompanyContactRole', 2)]: 'Location admin' };
+      const remoteCompanies: RCompany[] = [
+        {
+          id: gid('Company', 1), name: 'Snowdevil', externalId: null, note: null, customerSince: '2026-11-27T09:04:00Z', createdAt: '2026-11-27T09:04:00Z', updatedAt: '2026-12-01T10:00:00Z',
+          mainContact: { id: gid('CompanyContact', 1) }, ordersCount: { count: 2 }, totalSpent: { amount: '150.0', currencyCode: 'CAD' }, locations: [hq],
+          contacts: [{ id: gid('CompanyContact', 1), customerId: gid('Customer', 1), title: 'Compras', roles: [{ id: gid('CompanyContactRoleAssignment', 1), roleId: gid('CompanyContactRole', 1), locationId: hq.id }] }],
+        },
+      ];
+      const snowdevil = remoteCompanies[0];
+      const companyFields = ({ locations: _l, contacts: _c, ...c }: RCompany) => c;
+      const roleNodes = (m: RContact, loc: (id: string) => unknown) =>
+        page(m.roles.map((r) => ({ id: r.id, role: { id: r.roleId, name: roleNames[r.roleId] }, companyLocation: loc(r.locationId) })));
+      const companyNode = (c: RCompany) => ({
+        ...companyFields(c),
+        locations: page(c.locations),
+        contacts: page(c.contacts.map((m) => ({ id: m.id, title: m.title, locale: 'en', createdAt: c.createdAt, updatedAt: c.updatedAt, customer: { id: m.customerId }, roleAssignments: roleNodes(m, (id) => ({ id })) }))),
+      });
+      /** Empresas del cliente (Customer.companyContactProfiles). */
+      const profilesOf = (customerId: string) =>
+        remoteCompanies.flatMap((c) =>
+          c.contacts
+            .filter((m) => m.customerId === customerId)
+            .map((m) => ({ id: m.id, title: m.title, locale: 'en', createdAt: c.createdAt, updatedAt: c.updatedAt, company: companyFields(c), roleAssignments: roleNodes(m, (id) => c.locations.find((l) => l.id === id)) })),
+        );
+      const companyOfLocation = (id: string) => remoteCompanies.find((c) => c.locations.some((l) => l.id === id))!;
+      const companyOfContact = (id: string) => remoteCompanies.find((c) => c.contacts.some((m) => m.id === id))!;
+      const credit: Record<string, unknown[]> = { [gid('Customer', 1)]: [{ id: gid('StoreCreditAccount', 1), createdAt: '2026-11-27T09:04:00Z', balance: { amount: '25.0', currencyCode: 'PEN' } }] };
 
       type Address = { id: string; firstName: string | null; lastName: string | null; company: string | null; address1: string | null; address2: string | null; city: string | null; province: string | null; provinceCode: string | null; country: string | null; countryCodeV2: string | null; zip: string | null; phone: string | null };
       type Remote = { id: string; firstName: string | null; lastName: string | null; email: string | null; phone: string | null; note: string | null; tags: string[]; orders: number; spent: string; updatedAt: string; emailState: string; smsState: string; addresses: Address[]; defaultId: string | null };
       let seq = 100;
+      // Segmentos de la tienda (los que Shopify crea por defecto).
+      const seg = (n: number, name: string, query: string) => ({ id: gid('Segment', n), name, query, creationDate: '2026-11-27T10:00:00Z', lastEditDate: '2026-11-27T10:00:00Z' });
+      const remoteSegments = [
+        seg(1, 'Customers who have purchased at least once', 'number_of_orders >= 1'),
+        seg(2, 'Abandoned checkouts in the last 30 days', 'abandoned_checkout_date >= -30d'),
+        seg(3, "Customers who haven't purchased", 'number_of_orders = 0'),
+      ];
+      const later = () => new Date(Date.now() + 1000).toISOString();
       const address = (city: string, country: string, extra: Partial<Address> = {}): Address => ({
         id: gid('MailingAddress', ++seq), firstName: null, lastName: null, company: null, address1: 'Calle 1', address2: null, city, province: null, provinceCode: null, country: null, countryCodeV2: country, zip: null, phone: null, ...extra,
       });
@@ -1087,11 +1138,13 @@ describe('API (e2e)', () => {
         id: c.id, legacyResourceId: c.id.split('/').pop(), firstName: c.firstName, lastName: c.lastName,
         displayName: [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c.phone || '', locale: 'es', note: c.note, tags: c.tags,
         state: 'DISABLED', verifiedEmail: true, taxExempt: false, taxExemptions: [], numberOfOrders: String(c.orders),
-        amountSpent: { amount: c.spent, currencyCode: 'PEN' }, updatedAt: c.updatedAt,
+        amountSpent: { amount: c.spent, currencyCode: 'PEN' }, createdAt: '2025-03-01T10:00:00Z', updatedAt: c.updatedAt,
         defaultEmailAddress: c.email ? { emailAddress: c.email, marketingState: c.emailState, marketingOptInLevel: 'SINGLE_OPT_IN', marketingUpdatedAt: null } : null,
         defaultPhoneNumber: c.phone ? { phoneNumber: c.phone, smsMarketingConsent: { state: c.smsState, optInLevel: 'SINGLE_OPT_IN', collectedFrom: 'OTHER', updatedAt: null } } : null,
         defaultAddress: c.defaultId ? { id: c.defaultId } : null,
         addressesV2: { nodes: c.addresses },
+        companyContactProfiles: profilesOf(c.id),
+        storeCreditAccounts: { nodes: credit[c.id] ?? [] },
       });
       const find = (id: string) => remote.find((c) => c.id === id);
       // Cada cambio en la tienda queda con la hora actual (la sincronización busca desde la última revisión).
@@ -1109,7 +1162,122 @@ describe('API (e2e)', () => {
         if (query.trimStart().startsWith('mutation')) mutations.push({ name, variables });
         if (name === 'ImportCustomers') {
           const since = /updated_at:>'([^']+)'/.exec(variables.query ?? '')?.[1];
+          // Con empresas y crédito se piden de a pocos (costo de la consulta).
+          expect(variables.first).toBe(5);
+          expect(query).toContain('companyContactProfiles');
+          expect(query).toContain('storeCreditAccounts');
           return json({ data: { customers: page(remote.filter((c) => !since || c.updatedAt > since).map(node)) } });
+        }
+        if (name === 'B2bProbe') return json({ data: { companies: page([{ id: snowdevil.id }]) } });
+        if (name === 'ImportCompanies') {
+          const since = /updated_at:>'([^']+)'/.exec(variables.query ?? '')?.[1];
+          return json({ data: { companies: page(remoteCompanies.filter((c) => !since || c.updatedAt > since).map(companyNode)) } });
+        }
+        // ---------- empresas: envío desde el ERP ----------
+        const companyAddress = (a: Record<string, string | null>) => ({
+          recipient: a.recipient ?? null, firstName: a.firstName ?? null, lastName: a.lastName ?? null, companyName: null, address1: a.address1, address2: a.address2 ?? null,
+          city: a.city ?? null, province: null, zoneCode: a.zoneCode ?? null, zip: a.zip ?? null, countryCode: a.countryCode, phone: a.phone ?? null,
+        });
+        const newLocation = (i: Record<string, any>): RLoc => {
+          const shipping = i.shippingAddress ? companyAddress(i.shippingAddress) : null;
+          return {
+            id: gid('CompanyLocation', ++seq), name: i.name, externalId: i.externalId ?? null, phone: i.phone ?? null, locale: 'es', note: i.note ?? null, currency: 'PEN',
+            createdAt: later(), updatedAt: later(), ordersCount: { count: 0 }, totalSpent: { amount: '0.0' },
+            billingAddress: i.billingSameAsShipping ? shipping : i.billingAddress ? companyAddress(i.billingAddress) : null, shippingAddress: shipping,
+            taxSettings: { taxRegistrationId: i.taxRegistrationId ?? null, taxExempt: i.taxExempt ?? false },
+            buyerExperienceConfiguration: {
+              checkoutToDraft: i.buyerExperienceConfiguration?.checkoutToDraft ?? false,
+              editableShippingAddress: i.buyerExperienceConfiguration?.editableShippingAddress ?? false,
+              paymentTermsTemplate: i.buyerExperienceConfiguration?.paymentTermsTemplateId ? { id: i.buyerExperienceConfiguration.paymentTermsTemplateId } : null,
+            },
+          };
+        };
+        const ok = (field: string, payload: Record<string, unknown>) => json({ data: { [field]: { ...payload, userErrors: [] } } });
+        if (name === 'CompanyRoles') return json({ data: { company: { id: variables.id, contactRoles: { nodes: Object.entries(roleNames).map(([id, n]) => ({ id, name: n })) } } } });
+        if (name === 'CompanyCreate') {
+          const i = variables.input;
+          if (i.company.name === 'Rechazada') return json({ data: { companyCreate: { company: null, userErrors: [{ field: ['input', 'company', 'name'], message: 'Name is invalid', code: 'INVALID' }] } } });
+          const created: RCompany = {
+            id: gid('Company', ++seq), name: i.company.name, externalId: i.company.externalId ?? null, note: i.company.note ?? null, customerSince: later(), createdAt: later(), updatedAt: later(),
+            mainContact: null, ordersCount: { count: 0 }, totalSpent: { amount: '0.0', currencyCode: 'PEN' }, locations: [newLocation(i.companyLocation)], contacts: [],
+          };
+          remoteCompanies.push(created);
+          return ok('companyCreate', { company: { id: created.id, updatedAt: created.updatedAt, locations: { nodes: [{ id: created.locations[0].id }] } } });
+        }
+        if (name === 'CompanyUpdate') {
+          const c = remoteCompanies.find((x) => x.id === variables.companyId)!;
+          Object.assign(c, { name: variables.input.name, note: variables.input.note, externalId: variables.input.externalId, updatedAt: later() });
+          return ok('companyUpdate', { company: { id: c.id, updatedAt: c.updatedAt } });
+        }
+        if (name === 'CompanyDelete') {
+          remoteCompanies.splice(remoteCompanies.findIndex((x) => x.id === variables.id), 1);
+          return ok('companyDelete', { deletedCompanyId: variables.id });
+        }
+        if (name === 'CompanyLocationCreate') {
+          const c = remoteCompanies.find((x) => x.id === variables.companyId)!;
+          const l = newLocation(variables.input);
+          c.locations.push(l);
+          return ok('companyLocationCreate', { companyLocation: { id: l.id } });
+        }
+        if (name === 'CompanyLocationUpdate') {
+          const l = companyOfLocation(variables.companyLocationId).locations.find((x) => x.id === variables.companyLocationId)!;
+          const i = variables.input;
+          Object.assign(l, { name: i.name, phone: i.phone, externalId: i.externalId, note: i.note });
+          l.buyerExperienceConfiguration = {
+            checkoutToDraft: i.buyerExperienceConfiguration.checkoutToDraft,
+            editableShippingAddress: i.buyerExperienceConfiguration.editableShippingAddress,
+            paymentTermsTemplate: i.buyerExperienceConfiguration.paymentTermsTemplateId ? { id: i.buyerExperienceConfiguration.paymentTermsTemplateId } : null,
+          };
+          return ok('companyLocationUpdate', { companyLocation: { id: l.id } });
+        }
+        if (name === 'CompanyLocationAssignAddress') {
+          const l = companyOfLocation(variables.locationId).locations.find((x) => x.id === variables.locationId)!;
+          const a = companyAddress(variables.address);
+          if (variables.addressTypes.includes('SHIPPING')) l.shippingAddress = a;
+          if (variables.addressTypes.includes('BILLING')) l.billingAddress = a;
+          return ok('companyLocationAssignAddress', { addresses: [{ id: gid('CompanyAddress', ++seq) }] });
+        }
+        if (name === 'CompanyLocationTaxSettingsUpdate') {
+          const l = companyOfLocation(variables.companyLocationId).locations.find((x) => x.id === variables.companyLocationId)!;
+          l.taxSettings = { taxRegistrationId: variables.taxRegistrationId, taxExempt: variables.taxExempt };
+          return ok('companyLocationTaxSettingsUpdate', { companyLocation: { id: l.id } });
+        }
+        if (name === 'CompanyLocationDelete') {
+          const c = companyOfLocation(variables.companyLocationId);
+          c.locations = c.locations.filter((l) => l.id !== variables.companyLocationId);
+          for (const m of c.contacts) m.roles = m.roles.filter((r) => r.locationId !== variables.companyLocationId);
+          return ok('companyLocationDelete', { deletedCompanyLocationId: variables.companyLocationId });
+        }
+        if (name === 'CompanyAssignCustomerAsContact') {
+          const c = remoteCompanies.find((x) => x.id === variables.companyId)!;
+          const m: RContact = { id: gid('CompanyContact', ++seq), customerId: variables.customerId, title: null, roles: [] };
+          c.contacts.push(m);
+          return ok('companyAssignCustomerAsContact', { companyContact: { id: m.id } });
+        }
+        if (name === 'CompanyContactRemoveFromCompany') {
+          const c = companyOfContact(variables.companyContactId);
+          c.contacts = c.contacts.filter((m) => m.id !== variables.companyContactId);
+          if (c.mainContact?.id === variables.companyContactId) c.mainContact = null;
+          return ok('companyContactRemoveFromCompany', { removedCompanyContactId: variables.companyContactId });
+        }
+        if (name === 'CompanyContactAssignRole') {
+          const m = companyOfContact(variables.companyContactId).contacts.find((x) => x.id === variables.companyContactId)!;
+          const r = { id: gid('CompanyContactRoleAssignment', ++seq), roleId: variables.companyContactRoleId, locationId: variables.companyLocationId };
+          m.roles.push(r);
+          return ok('companyContactAssignRole', { companyContactRoleAssignment: { id: r.id } });
+        }
+        if (name === 'CompanyContactRevokeRole') {
+          const m = companyOfContact(variables.companyContactId).contacts.find((x) => x.id === variables.companyContactId)!;
+          m.roles = m.roles.filter((r) => r.id !== variables.companyContactRoleAssignmentId);
+          return ok('companyContactRevokeRole', { revokedCompanyContactRoleAssignmentId: variables.companyContactRoleAssignmentId });
+        }
+        if (name === 'CompanyAssignMainContact') {
+          remoteCompanies.find((x) => x.id === variables.companyId)!.mainContact = { id: variables.companyContactId };
+          return ok('companyAssignMainContact', { company: { id: variables.companyId } });
+        }
+        if (name === 'CompanyRevokeMainContact') {
+          remoteCompanies.find((x) => x.id === variables.companyId)!.mainContact = null;
+          return ok('companyRevokeMainContact', { company: { id: variables.companyId } });
         }
         if (name === 'Customer') {
           const c = find(variables.id);
@@ -1154,6 +1322,22 @@ describe('API (e2e)', () => {
           remote.splice(i, 1);
           return json({ data: { customerDelete: { deletedCustomerId: variables.input.id, userErrors: [] } } });
         }
+        if (name === 'ImportSegments') return json({ data: { segments: page(remoteSegments) } });
+        if (name === 'SegmentCreate') {
+          if (variables.name === 'Rechazado') return json({ data: { segmentCreate: { segment: null, userErrors: [{ field: ['query'], message: 'Query is invalid' }] } } });
+          const created = { ...seg(++seq, variables.name, variables.query), creationDate: later(), lastEditDate: later() };
+          remoteSegments.push(created);
+          return json({ data: { segmentCreate: { segment: created, userErrors: [] } } });
+        }
+        if (name === 'SegmentUpdate') {
+          const found = remoteSegments.find((x) => x.id === variables.id)!;
+          Object.assign(found, { name: variables.name, query: variables.query, lastEditDate: later() });
+          return json({ data: { segmentUpdate: { segment: found, userErrors: [] } } });
+        }
+        if (name === 'SegmentDelete') {
+          remoteSegments.splice(remoteSegments.findIndex((x) => x.id === variables.id), 1);
+          return json({ data: { segmentDelete: { deletedSegmentId: variables.id, userErrors: [] } } });
+        }
         // Productos, colecciones y ubicaciones: la tienda no tiene.
         if (name.startsWith('Import')) return json({ data: { products: page([]), collections: page([]), locations: page([]) } });
         return json({
@@ -1180,6 +1364,12 @@ describe('API (e2e)', () => {
         expect(list.total).toBe(2);
         const karine = list.items.find((c: { displayName: string }) => c.displayName === 'Karine Ruby');
         expect(karine).toMatchObject({ email: 'karine@example.com', emailMarketingState: 'SUBSCRIBED', city: 'Ottawa', countryCode: 'CA', numberOfOrders: 3, amountSpent: '120.50', currency: 'PEN', shop: { id: shop.id } });
+        // Empresa (B2B) con sus permisos y crédito en tienda, tal como en Shopify.
+        const karineDetail = (await a.agent.get(`${t}/customers/${karine.id}`).expect(200)).body;
+        expect(karineDetail.companies).toEqual([
+          { id: expect.any(Number), name: 'Snowdevil', isMainContact: true, title: 'Compras', permissions: [{ location: 'Snowdevil HQ', role: 'Ordering only' }] },
+        ]);
+        expect(karineDetail.storeCredit).toEqual([{ amount: '25.0000', currency: 'PEN' }]);
         expect((await a.agent.get(`${t}/customers?q=hirano`).expect(200)).body.items.map((c: { phone: string }) => c.phone)).toEqual(['+81312345678']);
         expect((await a.agent.get(`${t}/customers?shop=${shop.handle}`).expect(200)).body.total).toBe(2);
 
@@ -1215,6 +1405,73 @@ describe('API (e2e)', () => {
         };
         const updated = (await a.agent.put(`${t}/customers/${ana.id}`).send(edit).expect(200)).body;
         expect(updated).toMatchObject({ displayName: 'Ana María Pérez', emailMarketingState: 'UNSUBSCRIBED', addresses: [{ city: 'Cusco', isDefault: true }] });
+        // Cronología: lo hecho en el ERP (con quién) y el envío a Shopify, lo más reciente primero.
+        expect(updated.timeline.map((e: { kind: string }) => e.kind)).toEqual(['UPDATED', 'PUSHED', 'CREATED']);
+        expect(updated.timeline[0].user).toBeTruthy();
+
+        // Comentarios del equipo en la cronología: no cambian la versión ni se envían a Shopify.
+        const c = `${t}/customers/${ana.id}/comments`;
+        await a.agent.post(c).send({ body: '   ' }).expect(400);
+        const commented = (await a.agent.post(c).send({ body: ' Llamar antes de enviar ' }).expect(201)).body;
+        expect(commented.version).toBe(updated.version);
+        expect(commented.shopify.status).toBe('pending');
+        const note = commented.timeline[0];
+        expect(note).toMatchObject({ kind: 'COMMENT', user: expect.any(String), comment: { body: 'Llamar antes de enviar', mine: true, refs: [], attachments: [] } });
+        await b.agent.delete(`/tenants/${b.slug}/customers/${ana.id}/comments/${note.comment.id}`).expect(404);
+        await a.agent.delete(`${c}/999999`).expect(404);
+        await a.agent.delete(`${c}/${note.comment.id}`).expect(204);
+        expect((await a.agent.get(`${t}/customers/${ana.id}`).expect(200)).body.timeline.some((e: { kind: string }) => e.kind === 'COMMENT')).toBe(false);
+
+        // Buscadores de @ y #: solo de esta empresa.
+        const me = (await a.agent.get('/auth/me').expect(200)).body.user;
+        const meName = `${me.firstName} ${me.lastName}`;
+        expect((await a.agent.get(`${c}/options`).query({ type: 'user', q: me.firstName }).expect(200)).body).toEqual([{ id: me.id, label: meName, detail: null }]);
+        const found = (await a.agent.get(`${c}/options`).query({ type: 'customer', q: 'karine' }).expect(200)).body;
+        expect(found).toEqual([{ id: karine.id, label: 'Karine Ruby', detail: 'karine@example.com' }]);
+        await a.agent.get(`${c}/options`).query({ type: 'pedido' }).expect(400);
+        await b.agent.get(`/tenants/${b.slug}/customers/${ana.id}/comments/options`).query({ type: 'user' }).expect(404);
+
+        // Menciones, referencias y adjuntos (multipart). Las referencias que no están en el texto o no existen se descartan.
+        const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex');
+        await a.agent.post(c).field('body', 'mira').attach('files', Buffer.from('<html><script>alert(1)</script>'), 'nota.txt.html').expect(400);
+        const rich = (
+          await a.agent
+            .post(c)
+            .field('body', `@${meName} revisa #Karine Ruby y #Nadie`)
+            .field(
+              'refs',
+              JSON.stringify([
+                { type: 'user', id: me.id, label: meName },
+                { type: 'customer', id: karine.id, label: 'Karine Ruby' },
+                { type: 'customer', id: 999999, label: 'Nadie' },
+                { type: 'customer', id: ana.id, label: 'No está en el texto' },
+              ]),
+            )
+            .attach('files', png, 'cotización.png')
+            .attach('files', Buffer.from('%PDF-1.7\n%%EOF'), 'contrato.pdf')
+            .expect(201)
+        ).body.timeline[0].comment;
+        expect(rich.refs).toEqual([
+          { type: 'user', id: me.id, label: meName },
+          { type: 'customer', id: karine.id, label: 'Karine Ruby' },
+        ]);
+        expect(rich.attachments).toEqual([
+          { id: expect.any(Number), name: 'cotización.png', contentType: 'image/png', size: png.length, isImage: true },
+          { id: expect.any(Number), name: 'contrato.pdf', contentType: 'application/pdf', size: 14, isImage: false },
+        ]);
+        const [img, pdf] = rich.attachments as { id: number }[];
+        const imgRes = await a.agent.get(`${c}/${rich.id}/attachments/${img.id}`).expect(200);
+        expect(imgRes.headers['content-type']).toBe('image/png');
+        expect(imgRes.headers['content-disposition']).toMatch(/^inline;.*filename\*=UTF-8''cotizaci%C3%B3n\.png/);
+        expect(imgRes.headers['x-content-type-options']).toBe('nosniff');
+        const pdfRes = await a.agent.get(`${c}/${rich.id}/attachments/${pdf.id}`).buffer(true).expect(200);
+        expect(pdfRes.headers['content-disposition']).toMatch(/^attachment;/);
+        await b.agent.get(`/tenants/${b.slug}/customers/${ana.id}/comments/${rich.id}/attachments/${img.id}`).expect(404);
+        await a.agent.get(`${t}/customers/${karine.id}/comments/${rich.id}/attachments/${img.id}`).expect(404);
+        // Solo adjuntos (sin texto) también vale.
+        await a.agent.post(c).attach('files', png, 'solo.png').expect(201);
+        await a.agent.delete(`${c}/${rich.id}`).expect(204);
+        await a.agent.get(`${c}/${rich.id}/attachments/${img.id}`).expect(404);
         await a.agent.put(`${t}/customers/${ana.id}`).send(edit).expect(409);
         mutations.length = 0;
         await pusher.processDue();
@@ -1230,9 +1487,16 @@ describe('API (e2e)', () => {
         await a.agent.put(`${t}/customers/${ayumuId}`).send({ firstName: 'Ayumu', lastName: 'Hirano ERP', phone: ayumu.phone, version: ayumu.version }).expect(200);
         Object.assign(remote[1], { lastName: 'Hirano Shopify' });
         touch(remote[1]);
+        // En Shopify la empresa cambia de nombre y de contacto principal, y a Karine se le acaba el crédito.
+        Object.assign(snowdevil, { name: 'Snowdevil Inc.', mainContact: { id: gid('CompanyContact', 99) }, updatedAt: new Date(Date.now() + 1000).toISOString() });
+        credit[gid('Customer', 1)] = [];
         const synced = (await a.agent.post(`${t}/shops/${shop.id}/shopify/sync`).expect(200)).body;
         expect(synced.result.customers).toBe(1);
-        expect((await a.agent.get(`${t}/customers/${karine.id}`).expect(200)).body.note).toBe('Prefiere envíos por la tarde');
+        const karineSynced = (await a.agent.get(`${t}/customers/${karine.id}`).expect(200)).body;
+        expect(karineSynced.note).toBe('Prefiere envíos por la tarde');
+        expect(karineSynced.timeline.map((e: { kind: string }) => e.kind)).toEqual(['IMPORTED']);
+        expect(karineSynced.companies).toMatchObject([{ name: 'Snowdevil Inc.', isMainContact: false }]);
+        expect(karineSynced.storeCredit).toEqual([]);
         expect((await a.agent.get(`${t}/customers/${ayumuId}`).expect(200)).body.lastName).toBe('Hirano ERP');
 
         // Cliente solo del ERP: no se envía a ninguna tienda.
@@ -1257,6 +1521,211 @@ describe('API (e2e)', () => {
         remote.splice(1, 1);
         await a.agent.post(`${t}/shops/${shop.id}/shopify/import`).expect(200);
         expect((await a.agent.get(`${t}/customers`).expect(200)).body.items.map((c: { displayName: string }) => c.displayName)).toEqual(['Karine Ruby']);
+
+        // Segmentos: llegan con la importación y el ERP cuenta a los clientes que cumplen cada uno.
+        type Seg = { name: string; stats: { percent: number } | null; createdBy: { kind: string } };
+        const segPusher = app.get(ShopifySegmentPushService);
+        const s = `${t}/customer-segments`;
+        const segs = (await a.agent.get(s).query({ sort: 'name' }).expect(200)).body.items as Seg[];
+        expect(segs.map((x) => [x.name, x.stats?.percent ?? null, x.createdBy.kind])).toEqual([
+          ['Abandoned checkouts in the last 30 days', null, 'SHOPIFY'],
+          ['Customers who have purchased at least once', 100, 'SHOPIFY'],
+          ["Customers who haven't purchased", 0, 'SHOPIFY'],
+        ]);
+        const preview = async (query: string, shopId: number | null = shop.id) => (await a.agent.post(`${s}/preview`).send({ shopId, query }).expect(200)).body;
+        const matched = await preview("customer_tags CONTAINS 'vip' AND customer_countries CONTAINS 'CA' AND email_subscription_status = 'SUBSCRIBED'");
+        expect(matched.stats).toEqual({ count: 1, total: 1, percent: 100 });
+        expect(matched.items.map((c: { displayName: string }) => c.displayName)).toEqual(['Karine Ruby']);
+        expect(await preview('number_of_orders >')).toMatchObject({ stats: null, message: 'Falta el valor', items: [] });
+        expect((await preview('last_order_date >= -30d')).message).toMatch(/last_order_date/);
+        // Fecha de alta de Shopify (2025-03-01), no la de la importación.
+        expect((await preview('customer_added_date BETWEEN 2025-01-01 AND 2025-06-30')).stats.count).toBe(1);
+        expect((await preview('customer_added_date >= -30d')).stats.count).toBe(0);
+        expect((await preview(`companies = ${snowdevil.id.split('/').pop()}`)).stats.count).toBe(1);
+        expect((await preview("customer_email_domain = 'EXAMPLE.com' AND number_of_orders BETWEEN 1 AND 3 AND amount_spent >= 120.5")).stats.count).toBe(1);
+        expect((await preview("customer_tags NOT CONTAINS 'vip' OR sms_subscription_status = 'SUBSCRIBED'")).stats.count).toBe(0);
+
+        // Crear en la tienda: se valida y se envía a Shopify.
+        await a.agent.post(s).send({ shopId: shop.id, name: 'VIP', query: 'number_of_orders >' }).expect(400);
+        await a.agent.post(s).send({ shopId: shop.id, name: "customers who haven't purchased", query: 'number_of_orders = 0' }).expect(409);
+        const vip = (await a.agent.post(s).send({ shopId: shop.id, name: 'VIP', query: "customer_tags CONTAINS 'VIP'" }).expect(201)).body;
+        expect(vip).toMatchObject({ createdBy: { kind: 'USER', name: expect.any(String) }, stats: { count: 1, percent: 100 }, lastActivity: 'CREATED', shopify: { status: 'pending' } });
+        expect(await segPusher.processDue()).toBe(1);
+        const vipRemote = remoteSegments.find((x) => x.name === 'VIP')!;
+        expect(vipRemote.query).toBe("customer_tags CONTAINS 'VIP'");
+        const edited = (await a.agent.put(`${s}/${vip.id}`).send({ name: 'Clientes VIP', query: "customer_tags CONTAINS 'VIP' AND amount_spent > 100", version: vip.version }).expect(200)).body;
+        expect(edited).toMatchObject({ lastActivity: 'EDITED', version: vip.version + 1 });
+        await a.agent.put(`${s}/${vip.id}`).send({ name: 'Otro', query: 'number_of_orders > 1', version: vip.version }).expect(409);
+        await segPusher.processDue();
+        expect(vipRemote).toMatchObject({ name: 'Clientes VIP', query: "customer_tags CONTAINS 'VIP' AND amount_spent > 100" });
+        expect((await a.agent.get(`${s}/${vip.id}`).expect(200)).body.shopify.status).toBe('done');
+        const copy = (await a.agent.post(`${s}/${vip.id}/duplicate`).expect(201)).body;
+        expect(copy).toMatchObject({ name: 'Copia de Clientes VIP', query: edited.query });
+        // Shopify lo rechaza: queda el error a la vista (no se reintenta solo) hasta reintentar.
+        const rejected = (await a.agent.post(s).send({ shopId: shop.id, name: 'Rechazado', query: 'number_of_orders > 5' }).expect(201)).body;
+        await segPusher.processDue();
+        expect((await a.agent.get(`${s}/${rejected.id}`).expect(200)).body.shopify).toMatchObject({ status: 'error', message: 'Query is invalid' });
+        expect((await a.agent.post(`${s}/${rejected.id}/shopify-retry`).expect(200)).body).toEqual({ queued: 1 });
+
+        // Solo del ERP: no se envía; y necesita filtros que el ERP pueda contar.
+        await a.agent.post(s).send({ shopId: null, name: 'Recientes', query: 'last_order_date >= -30d' }).expect(400);
+        const erpOnly = (await a.agent.post(s).send({ shopId: null, name: 'Gastaron algo', query: 'amount_spent > 0' }).expect(201)).body;
+        expect(erpOnly).toMatchObject({ shop: null, shopify: null, stats: { count: 1 } });
+
+        // Cambios en Shopify: al sincronizar se editan y los eliminados allí salen del ERP.
+        Object.assign(remoteSegments[0], { query: 'number_of_orders >= 5', lastEditDate: later() });
+        remoteSegments.splice(1, 1);
+        await a.agent.post(`${t}/shops/${shop.id}/shopify/sync`).expect(200);
+        const afterSync = (await a.agent.get(s).query({ sort: 'name' }).expect(200)).body.items as Seg[];
+        expect(afterSync.map((x) => x.name)).toEqual(['Clientes VIP', 'Copia de Clientes VIP', 'Customers who have purchased at least once', "Customers who haven't purchased", 'Gastaron algo', 'Rechazado']);
+        expect(afterSync.find((x) => x.name.startsWith('Customers who have'))!.stats!.percent).toBe(0);
+        expect((await a.agent.get(s).query({ q: 'vip' }).expect(200)).body.total).toBe(2);
+        expect((await a.agent.get(s).query({ sort: 'name', pageSize: 2, page: 2 }).expect(200)).body).toMatchObject({ total: 6, items: [{ name: 'Customers who have purchased at least once' }, { name: "Customers who haven't purchased" }] });
+
+        // Otra empresa no los ve; eliminar también los quita de la tienda.
+        await b.agent.get(`/tenants/${b.slug}/customer-segments/${erpOnly.id}`).expect(404);
+        expect((await b.agent.get(`/tenants/${b.slug}/customer-segments`).expect(200)).body.total).toBe(0);
+        await a.agent.post(`${s}/bulk-delete`).send({ ids: [vip.id, copy.id, rejected.id] }).expect(200);
+        await segPusher.processDue();
+        expect(remoteSegments.map((x) => x.name)).toEqual(['Customers who have purchased at least once', "Customers who haven't purchased"]);
+        await a.agent.get(`${s}/${vip.id}`).expect(404);
+
+        // ---------- Empresas (B2B): llegan con la importación, se editan en el ERP y se envían a la tienda ----------
+        const co = `${t}/companies`;
+        const companyPusher = app.get(ShopifyCompanyPushService);
+        const net30 = 'gid://shopify/PaymentTermsTemplate/4';
+        const companies = (await a.agent.get(co).expect(200)).body;
+        expect(companies.items).toEqual([
+          {
+            // Antes se cambió en Shopify: otro nombre y un contacto principal que no es Karine.
+            id: expect.any(Number), name: 'Snowdevil Inc.', externalId: null, approved: true, locationsCount: 1, mainContact: null,
+            ordersCount: 2, totalSpent: '150.0000', currency: 'CAD', shop: { id: shop.id, name: 'Tienda Clientes' },
+          },
+        ]);
+        const snow = (await a.agent.get(`${co}/${companies.items[0].id}`).expect(200)).body;
+        expect(snow.locations).toEqual([
+          expect.objectContaining({
+            name: 'Snowdevil HQ', paymentTermsTemplateGid: net30, checkoutToDraft: false, taxRegistrationId: '1234567', taxExempt: false, ordersCount: 2, totalSpent: '150.0000',
+            billingSameAsShipping: false, billingAddress: expect.objectContaining({ city: 'Ottawa', zoneCode: 'ON', countryCode: 'CA' }), shippingAddress: null,
+            contacts: [{ customerId: karine.id, name: 'Karine Ruby', role: 'Ordering only' }],
+          }),
+        ]);
+        expect(snow.contacts).toEqual([{ id: expect.any(Number), customerId: karine.id, name: 'Karine Ruby', email: 'karine@example.com', isMain: false, title: 'Compras' }]);
+        expect(snow.shopify).toBeNull();
+
+        // Validación: nombre, dirección, condiciones de pago conocidas y clientes de la misma tienda.
+        await a.agent.post(co).send({ shopId: shop.id, name: ' ', location: {} }).expect(400);
+        await a.agent.post(co).send({ shopId: shop.id, name: 'X', location: { shippingAddress: { address1: 'Calle 1' } } }).expect(400);
+        await a.agent.post(co).send({ shopId: shop.id, name: 'X', location: { paymentTermsTemplateGid: 'gid://shopify/PaymentTermsTemplate/7' } }).expect(400);
+        const soloErp = (await a.agent.post(`${t}/customers`).send({ firstName: 'Solo', lastName: 'ERP' }).expect(201)).body;
+        expect((await a.agent.post(co).send({ shopId: shop.id, name: 'X', mainContactCustomerId: soloErp.id, location: {} }).expect(400)).body.message).toMatch(/otra tienda/);
+
+        // Crear en la tienda: empresa con su sucursal (dirección, pago, impuestos) y Karine como contacto principal.
+        const created = (
+          await a.agent
+            .post(co)
+            .send({
+              shopId: shop.id, name: 'Powderbound', externalId: 'PB-1', mainContactCustomerId: karine.id,
+              location: {
+                shippingAddress: { address1: '151 O’Connor St', city: 'Ottawa', zoneCode: 'ON', zip: 'K2P 2L8', countryCode: 'ca' },
+                billingSameAsShipping: true, paymentTermsTemplateGid: net30, checkoutToDraft: true, editableShippingAddress: true, taxRegistrationId: 'TAX-1', taxExempt: true,
+              },
+            })
+            .expect(201)
+        ).body;
+        expect(created).toMatchObject({
+          name: 'Powderbound', externalId: 'PB-1', approved: true, locationsCount: 1, mainContact: { customerId: karine.id }, currency: 'PEN', shopify: { status: 'pending' },
+          locations: [{ name: 'Powderbound', billingSameAsShipping: true, checkoutToDraft: true, taxExempt: true, contacts: [{ customerId: karine.id, role: 'Ordering only' }] }],
+        });
+        mutations.length = 0;
+        expect(await companyPusher.processDue()).toBe(1);
+        expect(mutations.map((m) => m.name)).toEqual(['CompanyCreate', 'CompanyAssignCustomerAsContact', 'CompanyContactAssignRole', 'CompanyAssignMainContact']);
+        const pb = remoteCompanies.find((c) => c.name === 'Powderbound')!;
+        expect(pb).toMatchObject({ externalId: 'PB-1', mainContact: { id: pb.contacts[0].id } });
+        expect(pb.locations[0]).toMatchObject({
+          name: 'Powderbound', taxSettings: { taxRegistrationId: 'TAX-1', taxExempt: true },
+          buyerExperienceConfiguration: { checkoutToDraft: true, editableShippingAddress: true, paymentTermsTemplate: { id: net30 } },
+          shippingAddress: { address1: '151 O’Connor St', countryCode: 'CA', zoneCode: 'ON' }, billingAddress: { address1: '151 O’Connor St' },
+        });
+        expect(pb.contacts).toEqual([{ id: expect.any(String), customerId: gid('Customer', 1), title: null, roles: [{ id: expect.any(String), roleId: gid('CompanyContactRole', 1), locationId: pb.locations[0].id }] }]);
+        let detail = (await a.agent.get(`${co}/${created.id}`).expect(200)).body;
+        expect(detail.shopify.status).toBe('done');
+        // Karine ve la empresa en su ficha.
+        expect((await a.agent.get(`${t}/customers/${karine.id}`).expect(200)).body.companies.map((c: { name: string }) => c.name)).toEqual(['Powderbound', 'Snowdevil Inc.']);
+
+        // Otro cliente de la tienda que compra para la sucursal; y una segunda sucursal.
+        const luis = (await a.agent.post(`${t}/customers`).send({ shopId: shop.id, firstName: 'Luis', lastName: 'Gómez' }).expect(201)).body;
+        await pusher.processDue();
+        const loc = detail.locations[0];
+        const locBody = (extra: Record<string, unknown>) => ({
+          name: loc.name, externalId: loc.externalId, shippingAddress: loc.shippingAddress, billingSameAsShipping: true, paymentTermsTemplateGid: null,
+          checkoutToDraft: false, editableShippingAddress: false, taxRegistrationId: 'TAX-2', taxExempt: false, contactCustomerIds: [karine.id, luis.id], version: detail.version, ...extra,
+        });
+        detail = (await a.agent.put(`${co}/${created.id}/locations/${loc.id}`).send(locBody({})).expect(200)).body;
+        expect(detail.locations[0].contacts.map((c: { name: string }) => c.name)).toEqual(['Karine Ruby', 'Luis Gómez']);
+        expect(detail.contacts.map((c: { name: string; isMain: boolean }) => [c.name, c.isMain])).toEqual([['Karine Ruby', true], ['Luis Gómez', false]]);
+        await a.agent.put(`${co}/${created.id}/locations/${loc.id}`).send(locBody({ version: detail.version - 1 })).expect(409);
+        detail = (
+          await a.agent
+            .post(`${co}/${created.id}/locations`)
+            .send({ name: 'Sucursal Norte', billingSameAsShipping: false, billingAddress: { address1: 'Av. Norte 9', countryCode: 'PE' }, version: detail.version })
+            .expect(201)
+        ).body;
+        expect(detail.locationsCount).toBe(2);
+        mutations.length = 0;
+        await companyPusher.processDue();
+        expect(mutations.map((m) => m.name)).toEqual([
+          'CompanyUpdate', 'CompanyLocationUpdate', 'CompanyLocationAssignAddress', 'CompanyLocationTaxSettingsUpdate', 'CompanyLocationCreate', 'CompanyAssignCustomerAsContact', 'CompanyContactAssignRole',
+        ]);
+        expect(pb.locations.map((l) => l.name)).toEqual(['Powderbound', 'Sucursal Norte']);
+        expect(pb.locations[0]).toMatchObject({ buyerExperienceConfiguration: { checkoutToDraft: false, paymentTermsTemplate: null }, taxSettings: { taxRegistrationId: 'TAX-2' } });
+        expect(pb.locations[1]).toMatchObject({ billingAddress: { address1: 'Av. Norte 9', countryCode: 'PE' }, shippingAddress: null });
+        expect(pb.contacts).toHaveLength(2);
+
+        // Quitar la sucursal y a Luis; sin contacto principal. La última sucursal no se puede quitar.
+        const norte = detail.locations.find((l: { name: string }) => l.name === 'Sucursal Norte');
+        detail = (await a.agent.delete(`${co}/${created.id}/locations/${norte.id}`).query({ version: detail.version }).expect(200)).body;
+        await a.agent.delete(`${co}/${created.id}/locations/${loc.id}`).query({ version: detail.version }).expect(400);
+        detail = (
+          await a.agent.put(`${co}/${created.id}`).send({ name: 'Powderbound SAC', externalId: 'PB-1', note: 'Mayorista', mainContactCustomerId: null, contactCustomerIds: [karine.id], version: detail.version }).expect(200)
+        ).body;
+        expect(detail).toMatchObject({ name: 'Powderbound SAC', note: 'Mayorista', mainContact: null, locationsCount: 1, contacts: [{ name: 'Karine Ruby', isMain: false }] });
+        // Sincronizar antes de enviar no pisa el cambio del ERP.
+        await a.agent.post(`${t}/shops/${shop.id}/shopify/sync`).expect(200);
+        expect((await a.agent.get(`${co}/${created.id}`).expect(200)).body.name).toBe('Powderbound SAC');
+        mutations.length = 0;
+        await companyPusher.processDue();
+        expect(mutations.map((m) => m.name)).toEqual([
+          'CompanyUpdate', 'CompanyLocationUpdate', 'CompanyLocationAssignAddress', 'CompanyLocationTaxSettingsUpdate', 'CompanyRevokeMainContact', 'CompanyContactRemoveFromCompany', 'CompanyLocationDelete',
+        ]);
+        expect(pb).toMatchObject({ name: 'Powderbound SAC', note: 'Mayorista', mainContact: null });
+        expect(pb.locations.map((l) => l.name)).toEqual(['Powderbound']);
+        expect(pb.contacts.map((m) => m.customerId)).toEqual([gid('Customer', 1)]);
+
+        // Cambios en Shopify llegan al sincronizar.
+        Object.assign(pb, { name: 'Powderbound Inc', updatedAt: later() });
+        await a.agent.post(`${t}/shops/${shop.id}/shopify/sync`).expect(200);
+        expect((await a.agent.get(co).query({ q: 'powder' }).expect(200)).body.items.map((c: { name: string }) => c.name)).toEqual(['Powderbound Inc']);
+
+        // Shopify la rechaza: error a la vista hasta reintentar.
+        const bad = (await a.agent.post(co).send({ shopId: shop.id, name: 'Rechazada', location: {} }).expect(201)).body;
+        await companyPusher.processDue();
+        expect((await a.agent.get(`${co}/${bad.id}`).expect(200)).body.shopify).toMatchObject({ status: 'error', message: 'Crear la empresa: Name is invalid' });
+        expect((await a.agent.post(`${co}/${bad.id}/shopify-retry`).expect(200)).body).toEqual({ queued: 1 });
+
+        // Solo del ERP: cualquier cliente de la empresa, no se envía.
+        const erpCo = (await a.agent.post(co).send({ shopId: null, name: 'Local SAC', mainContactCustomerId: soloErp.id, location: {} }).expect(201)).body;
+        expect(erpCo).toMatchObject({ shop: null, shopify: null, approved: true, mainContact: { customerId: soloErp.id } });
+        expect((await a.agent.get(co).query({ sort: '-orders' }).expect(200)).body.items.map((c: { name: string }) => c.name)).toEqual(['Snowdevil Inc.', 'Powderbound Inc', 'Rechazada', 'Local SAC']);
+
+        // Otra empresa no las ve; eliminar también las quita de la tienda (las del ERP se borran ya).
+        await b.agent.get(`/tenants/${b.slug}/companies/${created.id}`).expect(404);
+        expect((await b.agent.get(`/tenants/${b.slug}/companies`).expect(200)).body.total).toBe(0);
+        await a.agent.post(`${co}/bulk-delete`).send({ ids: [created.id, erpCo.id, bad.id] }).expect(200);
+        await companyPusher.processDue();
+        expect(remoteCompanies.map((c) => c.name)).toEqual(['Snowdevil Inc.']);
+        await a.agent.get(`${co}/${created.id}`).expect(404);
+        expect((await a.agent.get(co).expect(200)).body.total).toBe(1);
       } finally {
         vi.unstubAllGlobals();
       }

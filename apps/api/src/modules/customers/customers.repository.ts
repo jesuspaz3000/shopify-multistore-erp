@@ -2,7 +2,8 @@ import { Inject, Injectable } from '@nestjs/common';
 import { type CustomerAddressData, type CustomersQuery, type EmailMarketingState, likePattern, type SmsMarketingState } from '@erp/contracts';
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, notInArray, or, type SQL, sql } from 'drizzle-orm';
 import { DB, type Database, type Tx } from '../../shared/database/database.module.js';
-import { tenants } from '../identity/identity.schema.js';
+import { auditLogs } from '../audit/audit.schema.js';
+import { tenants, users } from '../identity/identity.schema.js';
 import { shops } from '../shops/shops.schema.js';
 import { shopifyCustomerPushes, shopifySyncStates } from '../sync/infrastructure/persistence/sync.schema.js';
 import { customerAddresses, customerEmailMarketingConsent, customerProfiles, customers, customerSmsMarketingConsent } from './customers.schema.js';
@@ -37,6 +38,8 @@ export type CustomerSnapshot = {
     | 'amountSpent'
     | 'amountSpentCurrency'
   >;
+  /** Alta en Shopify ("Cliente desde" y el filtro customer_added_date de los segmentos). */
+  createdAt: Date;
   updatedAt: Date;
   emailConsent: Consent<EmailMarketingState> | null;
   smsConsent: Consent<SmsMarketingState> | null;
@@ -60,8 +63,8 @@ export class CustomersRepository {
    * Una página de la lista (más recientes primero). `shopId`: solo los de esa tienda. `allowedShopIds`: un usuario
    * limitado a ciertas tiendas ve sus clientes y los que son solo del ERP.
    */
-  async listPage(tenantId: number, query: CustomersQuery, shopId: number | undefined, allowedShopIds: number[] | null) {
-    const filters: (SQL | undefined)[] = [alive(tenantId)];
+  async listPage(tenantId: number, query: Pick<CustomersQuery, 'q' | 'page' | 'pageSize'>, shopId: number | undefined, allowedShopIds: number[] | null, extra?: SQL) {
+    const filters: (SQL | undefined)[] = [alive(tenantId), extra];
     if (shopId) filters.push(eq(customers.shopId, shopId));
     else if (allowedShopIds) filters.push(or(isNull(customers.shopId), allowedShopIds.length ? inArray(customers.shopId, allowedShopIds) : sql`false`));
     if (query.q) {
@@ -155,9 +158,24 @@ export class CustomersRepository {
     return row;
   }
 
+  /** Cambios hechos en el ERP (de la auditoría), lo más reciente primero. */
+  auditTrail(tenantId: number, customerId: number, limit: number) {
+    return this.db
+      .select({
+        at: auditLogs.createdAt,
+        action: auditLogs.action,
+        user: sql<string | null>`nullif(trim(concat_ws(' ', ${users.firstName}, ${users.lastName})), '')`,
+      })
+      .from(auditLogs)
+      .leftJoin(users, eq(users.id, auditLogs.userId))
+      .where(and(eq(auditLogs.tenantId, tenantId), eq(auditLogs.entityType, 'Customer'), eq(auditLogs.entityId, customerId)))
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(limit);
+  }
+
   // ---------- escritura (ERP) ----------
 
-  async insert(values: CustomerValues & { tenantId: number }, tx: Tx): Promise<CustomerRow> {
+  async insert(values: CustomerValues & { tenantId: number; createdAt?: Date }, tx: Tx): Promise<CustomerRow> {
     const [row] = await tx.insert(customers).values(values).returning();
     return row;
   }
@@ -314,20 +332,26 @@ export class CustomersRepository {
 
   // ---------- Shopify -> ERP ----------
 
-  /** Si ya se trajeron todos los clientes de la tienda alguna vez (si no, la sincronización los trae completos). */
-  async customersImported(shopId: number): Promise<boolean> {
+  /**
+   * Qué incluyó la última carga completa de clientes de la tienda (null = nunca se hizo). Si ahora se puede
+   * traer más (ej. B2B o crédito), la sincronización los vuelve a traer completos.
+   */
+  async customersImportKey(shopId: number): Promise<string | null> {
     const [row] = await this.db
-      .select({ at: shopifySyncStates.customersImportedAt })
+      .select({ at: shopifySyncStates.customersImportedAt, key: shopifySyncStates.customersImportKey })
       .from(shopifySyncStates)
       .where(eq(shopifySyncStates.shopId, shopId));
-    return Boolean(row?.at);
+    return row?.at ? row.key : null;
   }
 
-  async markCustomersImported(tenantId: number, shopId: number): Promise<void> {
+  async markCustomersImported(tenantId: number, shopId: number, key: string): Promise<void> {
     await this.db
       .insert(shopifySyncStates)
-      .values({ tenantId, shopId, customersImportedAt: new Date() })
-      .onConflictDoUpdate({ target: shopifySyncStates.shopId, set: { customersImportedAt: new Date(), updatedAt: new Date() } });
+      .values({ tenantId, shopId, customersImportedAt: new Date(), customersImportKey: key })
+      .onConflictDoUpdate({
+        target: shopifySyncStates.shopId,
+        set: { customersImportedAt: new Date(), customersImportKey: key, updatedAt: new Date() },
+      });
   }
 
   /** Vínculos de la tienda: GID -> cliente del ERP. */
@@ -361,7 +385,7 @@ export class CustomersRepository {
    * Devuelve si se creó y su id.
    */
   async saveSnapshot(tenantId: number, shopId: number, snap: CustomerSnapshot, existing: CustomerRow | undefined, tx: Tx) {
-    const values = { ...snap.values, shopifyLegacyId: snap.legacyId, shopifyUpdatedAt: snap.updatedAt, deletedAt: null };
+    const values = { ...snap.values, shopifyLegacyId: snap.legacyId, shopifyUpdatedAt: snap.updatedAt, createdAt: snap.createdAt, deletedAt: null };
     let id: number;
     if (existing) {
       await tx

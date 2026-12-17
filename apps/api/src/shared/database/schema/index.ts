@@ -7,3 +7,5 @@ export * from '../../../modules/catalog/infrastructure/persistence/catalog.schem
 export * from '../../../modules/sync/infrastructure/persistence/sync.schema.js';
 export * from '../../../modules/catalog/taxonomy/taxonomy.schema.js';
 export * from '../../../modules/customers/customers.schema.js';
+export * from '../../../modules/customers/companies.schema.js';
+export * from '../../../modules/customers/segments.schema.js';

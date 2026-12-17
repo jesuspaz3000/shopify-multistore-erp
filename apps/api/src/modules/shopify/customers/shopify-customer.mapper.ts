@@ -1,6 +1,21 @@
 import { CUSTOMER_STATES, type CustomerState, EMAIL_MARKETING_STATES, type EmailMarketingState, SMS_MARKETING_STATES, type SmsMarketingState } from '@erp/contracts';
-import type { CustomerForShopify, CustomerSnapshot } from '../../customers/index.js';
-import type { ShopifyAddress, ShopifyCustomer } from './shopify-customer.queries.js';
+import type {
+  CompanyContactSnapshot,
+  CompanyLocationSnapshot,
+  CompanyMemberSnapshot,
+  CompanySnapshot,
+  CustomerForShopify,
+  CustomerSnapshot,
+  StoreCreditSnapshot,
+} from '../../customers/index.js';
+import type {
+  ShopifyAddress,
+  ShopifyCompany,
+  ShopifyCompanyAddress,
+  ShopifyCompanyLocation,
+  ShopifyCompanyWithLocations,
+  ShopifyCustomer,
+} from './shopify-customer.queries.js';
 
 /** Recorta a lo que cabe en la columna (Shopify permite textos más largos en algunos campos). */
 const cut = (value: string | null | undefined, max: number) => (value ? value.slice(0, max) : null);
@@ -32,6 +47,7 @@ export function toCustomerSnapshot(node: ShopifyCustomer): CustomerSnapshot {
       amountSpent: node.amountSpent.amount,
       amountSpentCurrency: node.amountSpent.currencyCode,
     },
+    createdAt: new Date(node.createdAt),
     updatedAt: new Date(node.updatedAt),
     emailConsent: email
       ? {
@@ -111,4 +127,108 @@ export function consentInputs(customer: CustomerForShopify) {
       : {}),
     ...(customer.row.phone ? { smsMarketingConsent: { marketingState: customer.smsMarketing ? 'SUBSCRIBED' : 'NOT_SUBSCRIBED', marketingOptInLevel: level } } : {}),
   };
+}
+
+// ---------- B2B y crédito en tienda (solo lectura) ----------
+
+export function toCompanySnapshot(c: ShopifyCompany): CompanySnapshot {
+  return {
+    gid: c.id,
+    name: cut(c.name, 255) ?? '',
+    externalId: cut(c.externalId, 100),
+    note: c.note || null,
+    customerSince: date(c.customerSince),
+    mainContactGid: c.mainContact?.id ?? null,
+    ordersCount: c.ordersCount?.count ?? 0,
+    totalSpent: c.totalSpent?.amount ?? '0',
+    currencyCode: cut(c.totalSpent?.currencyCode ?? null, 3),
+    createdAt: new Date(c.createdAt),
+    updatedAt: new Date(c.updatedAt),
+  };
+}
+
+const toCompanyAddress = (a: ShopifyCompanyAddress | null) =>
+  a
+    ? {
+        recipient: a.recipient,
+        firstName: a.firstName,
+        lastName: a.lastName,
+        companyName: a.companyName,
+        address1: a.address1,
+        address2: a.address2,
+        city: a.city,
+        province: a.province,
+        zoneCode: a.zoneCode,
+        zip: a.zip,
+        countryCode: a.countryCode,
+        phone: a.phone,
+      }
+    : null;
+
+export function toLocationSnapshot(l: ShopifyCompanyLocation): CompanyLocationSnapshot {
+  return {
+    gid: l.id,
+    name: cut(l.name, 255) ?? '',
+    externalId: cut(l.externalId, 100),
+    phone: cut(l.phone, 50),
+    locale: cut(l.locale, 20),
+    currencyCode: cut(l.currency, 3),
+    note: l.note || null,
+    billingAddress: toCompanyAddress(l.billingAddress),
+    shippingAddress: toCompanyAddress(l.shippingAddress),
+    paymentTermsTemplateGid: l.buyerExperienceConfiguration?.paymentTermsTemplate?.id ?? null,
+    checkoutToDraft: l.buyerExperienceConfiguration?.checkoutToDraft ?? false,
+    editableShippingAddress: l.buyerExperienceConfiguration?.editableShippingAddress ?? false,
+    taxRegistrationId: cut(l.taxSettings?.taxRegistrationId ?? null, 100),
+    taxExempt: l.taxSettings?.taxExempt ?? false,
+    ordersCount: l.ordersCount?.count ?? 0,
+    totalSpent: l.totalSpent?.amount ?? '0',
+    createdAt: new Date(l.createdAt),
+    updatedAt: new Date(l.updatedAt),
+  };
+}
+
+/** Contactos de una empresa (consulta de empresas). */
+export function toMemberSnapshots(c: ShopifyCompanyWithLocations): CompanyMemberSnapshot[] {
+  return c.contacts.nodes.map((m) => ({
+    gid: m.id,
+    title: cut(m.title, 255),
+    locale: cut(m.locale, 20),
+    customerGid: m.customer.id,
+    createdAt: new Date(m.createdAt),
+    updatedAt: new Date(m.updatedAt),
+    roles: m.roleAssignments.nodes.map((r) => ({ gid: r.id, roleGid: r.role.id, roleName: cut(r.role.name, 100) ?? '', locationGid: r.companyLocation.id })),
+    rolesComplete: !m.roleAssignments.pageInfo.hasNextPage,
+  }));
+}
+
+/** Empresas del cliente; null si no se pidieron (tienda sin B2B): así no se borra nada. */
+export function toContactSnapshots(node: ShopifyCustomer): CompanyContactSnapshot[] | null {
+  if (!node.companyContactProfiles) return null;
+  return node.companyContactProfiles.map((p) => ({
+    gid: p.id,
+    title: cut(p.title, 255),
+    locale: cut(p.locale, 20),
+    createdAt: new Date(p.createdAt),
+    updatedAt: new Date(p.updatedAt),
+    company: toCompanySnapshot(p.company),
+    roles: p.roleAssignments.nodes.map((r) => ({
+      gid: r.id,
+      roleGid: r.role.id,
+      roleName: cut(r.role.name, 100) ?? '',
+      location: toLocationSnapshot(r.companyLocation),
+    })),
+    rolesComplete: !p.roleAssignments.pageInfo.hasNextPage,
+  }));
+}
+
+/** Crédito en tienda; null si no se pidió (falta el permiso). */
+export function toCreditSnapshots(node: ShopifyCustomer): StoreCreditSnapshot[] | null {
+  if (!node.storeCreditAccounts) return null;
+  return node.storeCreditAccounts.nodes.map((a) => ({
+    gid: a.id,
+    balance: a.balance.amount,
+    currencyCode: a.balance.currencyCode,
+    createdAt: new Date(a.createdAt),
+  }));
 }

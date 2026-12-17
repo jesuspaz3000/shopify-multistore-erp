@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CustomerForShopify } from '../../customers/index.js';
-import { consentInputs, toAddressInput, toCustomerSnapshot } from './shopify-customer.mapper.js';
-import type { ShopifyCustomer } from './shopify-customer.queries.js';
+import { consentInputs, toAddressInput, toCompanySnapshot, toCustomerSnapshot, toLocationSnapshot, toMemberSnapshots } from './shopify-customer.mapper.js';
+import type { ShopifyCompanyWithLocations, ShopifyCustomer } from './shopify-customer.queries.js';
 
 const node = (extra: Partial<ShopifyCustomer> = {}): ShopifyCustomer => ({
   id: 'gid://shopify/Customer/1',
@@ -18,6 +18,7 @@ const node = (extra: Partial<ShopifyCustomer> = {}): ShopifyCustomer => ({
   taxExemptions: [],
   numberOfOrders: '3',
   amountSpent: { amount: '120.5', currencyCode: 'CAD' },
+  createdAt: '2025-03-01T10:00:00Z',
   updatedAt: '2026-12-01T10:00:00Z',
   defaultEmailAddress: { emailAddress: 'Karine@Example.com', marketingState: 'SUBSCRIBED', marketingOptInLevel: 'SINGLE_OPT_IN', marketingUpdatedAt: null },
   defaultPhoneNumber: { phoneNumber: '+16135550000', smsMarketingConsent: { state: 'NEVER_SUBSCRIBED', optInLevel: null, collectedFrom: null, updatedAt: null } },
@@ -61,5 +62,40 @@ describe('ERP -> Shopify', () => {
   it('las suscripciones al crear solo van si hay email o teléfono', () => {
     expect(consentInputs(customer('a@b.co', null))).toEqual({ emailMarketingConsent: { marketingState: 'SUBSCRIBED', marketingOptInLevel: 'SINGLE_OPT_IN' } });
     expect(consentInputs(customer(null, '+51987654321'))).toEqual({ smsMarketingConsent: { marketingState: 'NOT_SUBSCRIBED', marketingOptInLevel: 'SINGLE_OPT_IN' } });
+  });
+
+  it('empresas: pedidos, total, condiciones de pago, impuestos y contactos con su permiso por sucursal', () => {
+    const location = {
+      id: 'gid://shopify/CompanyLocation/1', name: 'HQ', externalId: null, phone: null, locale: 'en', note: null, currency: 'USD',
+      createdAt: '2026-11-27T14:04:02Z', updatedAt: '2026-11-27T14:04:02Z', billingAddress: null, shippingAddress: null,
+      ordersCount: { count: 3 }, totalSpent: { amount: '99.5' }, taxSettings: { taxRegistrationId: 'RUC-1', taxExempt: true },
+      buyerExperienceConfiguration: { checkoutToDraft: true, editableShippingAddress: false, paymentTermsTemplate: { id: 'gid://shopify/PaymentTermsTemplate/4' } },
+    };
+    const company: ShopifyCompanyWithLocations = {
+      id: 'gid://shopify/Company/1', name: 'Snowdevil', externalId: '1234', note: null, customerSince: '2022-04-01T00:00:00Z', createdAt: '2026-11-27T14:04:02Z',
+      updatedAt: '2026-11-27T14:04:03Z', mainContact: null, ordersCount: { count: 3 }, totalSpent: { amount: '99.5', currencyCode: 'USD' },
+      locations: { pageInfo: { hasNextPage: false }, nodes: [location] },
+      contacts: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          {
+            id: 'gid://shopify/CompanyContact/1', title: null, locale: 'en', createdAt: '2026-11-27T14:04:02Z', updatedAt: '2026-11-27T14:04:02Z', customer: { id: 'gid://shopify/Customer/1' },
+            roleAssignments: { pageInfo: { hasNextPage: true }, nodes: [{ id: 'gid://shopify/CompanyContactRoleAssignment/1', role: { id: 'gid://shopify/CompanyContactRole/1', name: 'Ordering only' }, companyLocation: { id: location.id } }] },
+          },
+        ],
+      },
+    };
+    expect(toCompanySnapshot(company)).toMatchObject({ ordersCount: 3, totalSpent: '99.5', currencyCode: 'USD', mainContactGid: null });
+    expect(toLocationSnapshot(location)).toMatchObject({
+      paymentTermsTemplateGid: 'gid://shopify/PaymentTermsTemplate/4', checkoutToDraft: true, editableShippingAddress: false, taxRegistrationId: 'RUC-1', taxExempt: true, ordersCount: 3, totalSpent: '99.5',
+    });
+    expect(toMemberSnapshots(company)).toEqual([
+      {
+        gid: 'gid://shopify/CompanyContact/1', title: null, locale: 'en', customerGid: 'gid://shopify/Customer/1', createdAt: new Date('2026-11-27T14:04:02Z'), updatedAt: new Date('2026-11-27T14:04:02Z'),
+        roles: [{ gid: 'gid://shopify/CompanyContactRoleAssignment/1', roleGid: 'gid://shopify/CompanyContactRole/1', roleName: 'Ordering only', locationGid: location.id }],
+        // Faltan permisos por traer: los que no llegaron no se borran.
+        rolesComplete: false,
+      },
+    ]);
   });
 });

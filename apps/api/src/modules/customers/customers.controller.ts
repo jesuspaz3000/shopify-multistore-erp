@@ -62,8 +62,12 @@ export class CustomersController {
   @Get(':customerId')
   @RequirePermission('customers:read')
   @ApiOperation({ summary: 'Cliente con sus direcciones, suscripciones y estado en Shopify' })
-  get(@CurrentTenant() tenant: TenantContext, @Param('customerId', { schema: customerIdSchema }) id: number): Promise<CustomerResponse> {
-    return this.customers.get(tenant, id);
+  get(
+    @CurrentTenant() tenant: TenantContext,
+    @CurrentAuth() auth: AuthContext,
+    @Param('customerId', { schema: customerIdSchema }) id: number,
+  ): Promise<CustomerResponse> {
+    return this.customers.get(tenant, id, auth.user.id);
   }
 
   @Put(':customerId')

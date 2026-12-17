@@ -4,8 +4,7 @@ import { notFound } from 'next/navigation';
 import { Suspense } from 'react';
 import { ProductFormSkeleton } from '@/components/skeletons';
 import { getCustomer } from '@/features/customers/api/customers.server';
-import CustomerForm from '@/features/customers/components/CustomerForm';
-import { getShopOptions } from '@/features/shops/api/shops.server';
+import CustomerDetailView from '@/features/customers/components/CustomerDetail';
 import { can } from '@/features/tenant/permissions';
 import { getMe } from '@/lib/session';
 
@@ -29,19 +28,19 @@ async function CustomerDetail({ params }: Pick<Props, 'params'>) {
   if (!can(membership, 'customers:read')) {
     return <Alert severity="info">Tu rol no permite ver los clientes.</Alert>;
   }
-  const [customer, shops] = await Promise.all([getCustomer(tenant, customerId), getShopOptions(tenant)]);
+  const customer = await getCustomer(tenant, customerId);
   if (!customer) notFound();
 
   return (
-    <CustomerForm
-      // Otra versión (guardada aquí, por otra persona o en Shopify) = formulario nuevo con esos datos.
+    <CustomerDetailView
+      // Otra versión (guardada aquí, por otra persona o en Shopify) = ficha nueva con esos datos.
       key={`${customer.id}-${customer.version}`}
       tenant={tenant}
       listPath={`/${tenant}/${shop}/customers`}
       customer={customer}
       canWrite={can(membership, 'customers:write')}
-      shops={shops}
-      shop={shop === 'all' ? null : shop}
+      canCatalog={can(membership, 'catalog:read')}
+      userInitials={`${me?.user.firstName[0] ?? ''}${me?.user.lastName[0] ?? ''}`.toUpperCase()}
     />
   );
 }

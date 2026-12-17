@@ -90,7 +90,7 @@ export default function RichTextEditor({ label, value, onChange, onNormalize, di
           borderColor: error ? 'error.main' : 'divider',
           borderRadius: 1,
           overflow: 'hidden',
-          '&:focus-within': { borderColor: error ? 'error.main' : 'primary.main', boxShadow: (t) => `0 0 0 1px ${t.palette.primary.main}` },
+          '&:focus-within': { borderColor: error ? 'error.main' : 'primary.main', boxShadow: (t) => `0 0 0 1px ${(t.vars ?? t).palette.primary.main}` },
         }}
       >
         {/* La barra se dibuja desde el primer render (también en el servidor): no "aparece" después. */}

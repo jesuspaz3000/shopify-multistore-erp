@@ -770,6 +770,191 @@ Table customer_addresses {
   note: "Customer.addressesV2. La dirección por defecto se marca en customers.default_address_id."
 }
 
+// --- Shopify B2B y crédito en tienda (espejo de Shopify, solo lectura en el ERP) ---
+
+Table customer_comments {
+  id bigint [pk, increment]
+  tenant_id bigint [not null, ref: > tenants.id]
+  customer_id bigint [not null, ref: > customers.id]
+  user_id bigint [ref: > users.id, note: 'Autor; null si se borró el usuario']
+  body text [not null]
+  refs jsonb [not null, default: '[]', note: '@empleados y #clientes/productos/variantes del texto: [{type, id, label, productId?}]']
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (customer_id, created_at) [name: 'customer_comments_customer_idx']
+  }
+
+  Note: 'Comentarios internos del equipo en la cronología del cliente (no se envían a Shopify)'
+}
+
+Table customer_comment_attachments {
+  id bigint [pk, increment]
+  tenant_id bigint [not null, ref: > tenants.id]
+  comment_id bigint [not null, ref: > customer_comments.id]
+  file_name varchar(255) [not null]
+  content_type varchar(100) [not null, note: 'Tipo verificado por el contenido (imágenes, PDF, Office, TXT/CSV)']
+  size int [not null]
+  storage_key varchar(500) [not null, note: 'Clave en el almacenamiento de archivos ({tenant}/comments/{uuid}.{ext})']
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    comment_id [name: 'customer_comment_attachments_comment_idx']
+  }
+}
+
+Table customer_segments {
+  id                  bigint       [pk, increment]
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  shop_id             bigint       [null, ref: > shops.id, note: "null = segmento solo del ERP (cuenta clientes de todas las tiendas)"]
+  shopify_gid         varchar(100) [null, note: "gid://shopify/Segment/..."]
+  name                varchar(255) [not null, note: "Único por tienda (sin distinguir mayúsculas)"]
+  query               text         [not null, note: "Condición ShopifyQL (solo el WHERE), como Segment.query"]
+  created_by_user_id  bigint       [null, ref: > users.id, note: "null = creado en Shopify"]
+  origin              varchar(10)  [not null, note: "SHOPIFY | ERP"]
+  created_on          timestamptz  [not null, note: "Segment.creationDate o creación en el ERP"]
+  edited_on           timestamptz  [null, note: "Segment.lastEditDate o última edición en el ERP"]
+  shopify_updated_at  timestamptz  [null]
+  version             int          [not null, default: 1, note: "Bloqueo optimista al editar"]
+  deleted_at          timestamptz  [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (shop_id, shopify_gid) [unique, note: "where shopify_gid is not null"]
+    (tenant_id, shop_id, name) [unique, note: "coalesce(shop_id, 0), lower(name), where deleted_at is null"]
+  }
+  note: "Segmentos de clientes. El ERP evalúa la condición sobre customers (pedidos y carritos solo los cuenta Shopify)."
+}
+
+Table companies {
+  id                  bigint        [pk, increment]
+  tenant_id           bigint        [not null, ref: > tenants.id]
+  shop_id             bigint        [null, ref: > shops.id, note: "null = empresa solo del ERP"]
+  shopify_gid         varchar(100)  [null, note: "gid://shopify/Company/...; null hasta que se crea en Shopify"]
+  name                varchar(255)  [not null]
+  external_id         varchar(100)  [null]
+  note                text          [null]
+  customer_since      timestamptz   [null]
+  main_contact_gid    varchar(100)  [null, note: "Company.mainContact: se compara con company_contacts.shopify_gid"]
+  main_contact_id     bigint        [null, ref: > company_contacts.id, note: "Contacto principal (lo que edita el ERP)"]
+  origin              varchar(10)   [not null, default: "SHOPIFY", note: "SHOPIFY | ERP"]
+  created_by_user_id  bigint        [null, ref: > users.id]
+  orders_count        int           [not null, default: 0]
+  total_spent         decimal(18,4) [not null, default: 0]
+  currency_code       varchar(3)    [null]
+  version             int           [not null, default: 1, note: "Bloqueo optimista de las ediciones"]
+  deleted_at          timestamptz   [null, note: "Borrada en el ERP, esperando que se borre en Shopify"]
+  shopify_created_at  timestamptz   [null]
+  shopify_updated_at  timestamptz   [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (shop_id, shopify_gid) [unique, note: "where shopify_gid is not null"]
+    (tenant_id)
+  }
+  note: "Empresa de Shopify B2B (Company). Requiere read/write_customers y que la tienda tenga B2B. Aprobado = algún contacto con rol en alguna sucursal."
+}
+
+Table company_locations {
+  id                         bigint        [pk, increment]
+  tenant_id                  bigint        [not null, ref: > tenants.id]
+  shop_id                    bigint        [null, ref: > shops.id]
+  company_id                 bigint        [not null, ref: > companies.id]
+  shopify_gid                varchar(100)  [null, note: "gid://shopify/CompanyLocation/..."]
+  name                       varchar(255)  [not null]
+  external_id                varchar(100)  [null]
+  phone                      varchar(50)   [null]
+  locale                     varchar(20)   [null]
+  currency_code              varchar(3)    [null]
+  note                       text          [null]
+  billing_address            jsonb         [null, note: "CompanyAddress"]
+  shipping_address           jsonb         [null, note: "CompanyAddress"]
+  payment_terms_template_gid varchar(100)  [null, note: "Condiciones de pago (PaymentTermsTemplate)"]
+  checkout_to_draft          boolean       [not null, default: false, note: "Enviar pedidos como borradores para revisar"]
+  editable_shipping_address  boolean       [not null, default: false, note: "Enviar a cualquier dirección de un solo uso"]
+  tax_registration_id        varchar(100)  [null, note: "ID fiscal"]
+  tax_exempt                 boolean       [not null, default: false, note: "false = recaudar impuestos"]
+  orders_count               int           [not null, default: 0]
+  total_spent                decimal(18,4) [not null, default: 0]
+  deleted_at                 timestamptz   [null]
+  shopify_created_at         timestamptz   [null]
+  shopify_updated_at         timestamptz   [null]
+  created_at                 timestamptz
+  updated_at                 timestamptz
+
+  indexes {
+    (shop_id, shopify_gid) [unique, note: "where shopify_gid is not null"]
+    (company_id)
+  }
+  note: "Ubicación (sucursal) de una empresa B2B."
+}
+
+Table company_contacts {
+  id                  bigint       [pk, increment]
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  shop_id             bigint       [null, ref: > shops.id]
+  company_id          bigint       [not null, ref: > companies.id]
+  customer_id         bigint       [not null, ref: > customers.id]
+  shopify_gid         varchar(100) [null, note: "gid://shopify/CompanyContact/..."]
+  title               varchar(255) [null]
+  locale              varchar(20)  [null]
+  deleted_at          timestamptz  [null]
+  shopify_created_at  timestamptz  [null]
+  shopify_updated_at  timestamptz  [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (shop_id, shopify_gid) [unique, note: "where shopify_gid is not null"]
+    (company_id, customer_id) [unique, note: "where deleted_at is null"]
+    (customer_id)
+    (company_id)
+  }
+  note: "El cliente como contacto de una empresa (Customer.companyContactProfiles)."
+}
+
+Table company_contact_role_assignments {
+  id                  bigint       [pk, increment]
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  contact_id          bigint       [not null, ref: > company_contacts.id]
+  location_id         bigint       [not null, ref: > company_locations.id]
+  shopify_gid         varchar(100) [null, note: "gid://shopify/CompanyContactRoleAssignment/..."]
+  role_gid            varchar(100) [null, note: "Se busca por nombre al enviar a Shopify"]
+  role_name           varchar(100) [not null, note: "Ej. 'Ordering only', 'Location admin'"]
+  deleted_at          timestamptz  [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (contact_id, shopify_gid) [unique, note: "where shopify_gid is not null"]
+    (contact_id, location_id) [unique, note: "where deleted_at is null"]
+    (location_id)
+  }
+  note: "Permisos: el rol del contacto en cada ubicación de la empresa."
+}
+
+Table customer_store_credit_accounts {
+  id                  bigint        [pk, increment]
+  tenant_id           bigint        [not null, ref: > tenants.id]
+  shop_id             bigint        [not null, ref: > shops.id]
+  customer_id         bigint        [not null, ref: > customers.id]
+  shopify_gid         varchar(100)  [not null, note: "gid://shopify/StoreCreditAccount/..."]
+  balance             decimal(18,4) [not null]
+  currency_code       varchar(3)    [not null]
+  shopify_created_at  timestamptz   [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (shop_id, shopify_gid) [unique]
+    (customer_id)
+  }
+  note: "Crédito en tienda del cliente (una cuenta por moneda). Requiere read_store_credit_accounts."
+}
+
 // ------------------------------------------------------------
 // 7. ÓRDENES, LÍNEAS, IMPUESTOS, DESCUENTOS Y ENVÍOS
 // ------------------------------------------------------------
@@ -1449,6 +1634,52 @@ Table shopify_customer_pushes {
     (tenant_id, customer_id)
   }
   note: "Cola de envíos de clientes ERP -> Shopify: una fila por cliente (vive en una sola tienda), se envía su estado ACTUAL. Eliminado en el ERP = se elimina en la tienda (Shopify no elimina clientes con pedidos)."
+}
+
+Table shopify_segment_pushes {
+  id                  bigint       [pk, increment]
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  shop_id             bigint       [not null, ref: > shops.id]
+  segment_id          bigint       [not null, ref: - customer_segments.id]
+  revision            int          [not null, default: 1]
+  claimed_revision    int          [null]
+  status              varchar(20)  [not null, default: "pending", note: "pending | processing | done | skipped | error"]
+  attempts            int          [not null, default: 0]
+  next_attempt_at     timestamptz  [not null]
+  locked_at           timestamptz  [null]
+  last_error          text         [null]
+  pushed_at           timestamptz  [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (segment_id) [unique]
+    (status, next_attempt_at)
+  }
+  note: "Cola de envíos de segmentos ERP -> Shopify (crear, editar, eliminar). Un error de Shopify (consulta no válida) queda en error hasta Reintentar."
+}
+
+Table shopify_company_pushes {
+  id                  bigint       [pk, increment]
+  tenant_id           bigint       [not null, ref: > tenants.id]
+  shop_id             bigint       [not null, ref: > shops.id]
+  company_id          bigint       [not null, ref: - companies.id]
+  revision            int          [not null, default: 1]
+  claimed_revision    int          [null]
+  status              varchar(20)  [not null, default: "pending", note: "pending | processing | done | skipped | error"]
+  attempts            int          [not null, default: 0]
+  next_attempt_at     timestamptz  [not null]
+  locked_at           timestamptz  [null]
+  last_error          text         [null]
+  pushed_at           timestamptz  [null]
+  created_at          timestamptz
+  updated_at          timestamptz
+
+  indexes {
+    (company_id) [unique]
+    (status, next_attempt_at)
+  }
+  note: "Cola de envíos de empresas ERP -> Shopify (empresa, sucursales, contactos, permisos, contacto principal). Un error de Shopify queda en error hasta Reintentar."
 }
 
 Table product_shop_listings {

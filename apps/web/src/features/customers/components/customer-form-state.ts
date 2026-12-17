@@ -27,6 +27,8 @@ export type CustomerFormState = {
   lastName: string;
   email: string;
   phone: string;
+  /** Idioma de las notificaciones ("es", "en"…; vacío = el de la tienda). */
+  locale: string;
   note: string;
   tags: string[];
   taxExempt: boolean;
@@ -62,6 +64,7 @@ export function initialState(customer?: CustomerResponse, shopId: number | null 
     lastName: customer?.lastName ?? '',
     email: customer?.email ?? '',
     phone: customer?.phone ?? '',
+    locale: customer?.locale ?? '',
     note: customer?.note ?? '',
     tags: customer?.tags ?? [],
     taxExempt: customer?.taxExempt ?? false,
@@ -95,6 +98,7 @@ export function toInput(state: CustomerFormState): CustomerInput {
     lastName: state.lastName,
     email: state.email,
     phone: state.phone,
+    locale: state.locale,
     note: state.note,
     tags: state.tags,
     taxExempt: state.taxExempt,

@@ -6,12 +6,15 @@ import {
   type CustomerListItem,
   type CustomerResponse,
   type CustomersQuery,
+  type CustomerTimelineEvent,
   type Paginated,
   paginated,
 } from '@erp/contracts';
 import type { Tx } from '../../shared/database/database.module.js';
 import type { TenantContext } from '../../shared/http/request-context.js';
 import { AuditService } from '../audit/audit.service.js';
+import { CompaniesRepository } from './companies.repository.js';
+import { CustomerCommentsService, type TimelineComment } from './customer-comments.service.js';
 import { type CustomerAddressRow, type CustomerRow, CustomersRepository } from './customers.repository.js';
 
 const STALE = 'Otra persona modificó este cliente mientras lo editabas. Recarga la página para ver sus cambios.';
@@ -33,26 +36,24 @@ const money = (value: string) => Number(value).toFixed(2);
 export class CustomersService {
   constructor(
     private readonly repo: CustomersRepository,
+    private readonly companies: CompaniesRepository,
     private readonly audit: AuditService,
+    private readonly comments: CustomerCommentsService,
   ) {}
 
   async list(tenant: TenantContext, query: CustomersQuery): Promise<Paginated<CustomerListItem>> {
     const shopId = await this.resolveShop(tenant, query.shop);
     const { items, total } = await this.repo.listPage(tenant.tenantId, query, shopId, tenant.allowedShopIds);
     return paginated(
-      items.map(({ shopId: id, shopName, note, amountSpent, ...c }) => ({
-        ...c,
-        amountSpent: money(amountSpent),
-        hasNote: !!note,
-        shop: id ? { id, name: shopName! } : null,
-      })),
+      items.map(customerListItem),
       total,
       query,
     );
   }
 
-  async get(tenant: TenantContext, id: number): Promise<CustomerResponse> {
-    return this.detail(tenant, await this.findOrFail(tenant, id));
+  /** `userId`: quién mira (para saber qué comentarios puede borrar). */
+  async get(tenant: TenantContext, id: number, userId: number | null = null): Promise<CustomerResponse> {
+    return this.detail(tenant, await this.findOrFail(tenant, id), userId);
   }
 
   async create(tenant: TenantContext, userId: number, input: CustomerData): Promise<CustomerResponse> {
@@ -70,7 +71,7 @@ export class CustomersService {
       return created;
     });
     // Se lee de nuevo: la dirección predeterminada se marca al guardar las direcciones.
-    return this.get(tenant, row.id);
+    return this.get(tenant, row.id, userId);
   }
 
   async update(tenant: TenantContext, userId: number, id: number, input: CustomerData): Promise<CustomerResponse> {
@@ -95,7 +96,7 @@ export class CustomersService {
       if (current.shopId) await this.repo.enqueuePush(tenant.tenantId, current.shopId, id, tx);
       return updated;
     });
-    return this.get(tenant, row.id);
+    return this.get(tenant, row.id, userId);
   }
 
   /** Elimina los clientes (también en su tienda). Como en Shopify, uno con pedidos no se puede eliminar. */
@@ -191,13 +192,18 @@ export class CustomersService {
     }
   }
 
-  private async detail(tenant: TenantContext, row: CustomerRow): Promise<CustomerResponse> {
-    const [addresses, consents, shop, push] = await Promise.all([
+  private async detail(tenant: TenantContext, row: CustomerRow, userId: number | null): Promise<CustomerResponse> {
+    const [addresses, consents, shop, push, trail, companyList, credit] = await Promise.all([
       this.repo.addresses(row.id),
       this.repo.consents(row.id),
       row.shopId ? this.repo.shop(tenant.tenantId, row.shopId) : undefined,
       row.shopId ? this.repo.pushOf(row.id) : undefined,
+      this.repo.auditTrail(tenant.tenantId, row.id, TIMELINE_LIMIT),
+      this.companies.forCustomer(row.id),
+      this.companies.creditFor(row.id),
     ]);
+    const comments = await this.comments.forTimeline(row.id, userId, TIMELINE_LIMIT);
+    const creditScope = shop?.scopes.some((s) => s === 'read_store_credit_accounts' || s === 'write_store_credit_accounts') ?? false;
     return {
       id: row.id,
       displayName: row.displayName,
@@ -229,6 +235,10 @@ export class CustomersService {
       version: row.version,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
+      timeline: timeline(row, trail, push?.pushedAt ?? null, comments),
+      companies: companyList,
+      // Sin el permiso de Shopify (o solo del ERP) no se sabe: null, no "sin crédito".
+      storeCredit: creditScope && row.shopifyGid ? credit : null,
     };
   }
 
@@ -274,5 +284,41 @@ function toAddress(a: CustomerAddressRow, defaultId: number | null): CustomerAdd
     zip: a.zip,
     phone: a.phone,
     isDefault: a.id === defaultId,
+  };
+}
+
+const TIMELINE_LIMIT = 50;
+
+/**
+ * Cronología: lo hecho en el ERP (auditoría), cuándo se trajo de Shopify (si no se creó aquí)
+ * y el último envío a la tienda.
+ */
+function timeline(
+  row: CustomerRow,
+  trail: { at: Date; action: string; user: string | null }[],
+  pushedAt: Date | null,
+  comments: TimelineComment[],
+): CustomerTimelineEvent[] {
+  const events: CustomerTimelineEvent[] = trail.flatMap((e) =>
+    e.action === 'CREATE' || e.action === 'UPDATE'
+      ? [{ at: e.at.toISOString(), kind: e.action === 'CREATE' ? ('CREATED' as const) : ('UPDATED' as const), user: e.user }]
+      : [],
+  );
+  if (row.shopifyGid && !trail.some((e) => e.action === 'CREATE')) events.push({ at: row.createdAt.toISOString(), kind: 'IMPORTED', user: null });
+  if (pushedAt) events.push({ at: pushedAt.toISOString(), kind: 'PUSHED', user: null });
+  for (const c of comments) events.push({ at: c.at.toISOString(), kind: 'COMMENT', user: c.user, comment: c.comment });
+  return events.sort((a, b) => b.at.localeCompare(a.at)).slice(0, TIMELINE_LIMIT);
+}
+
+type ListRow = Awaited<ReturnType<CustomersRepository['listPage']>>['items'][number];
+
+/** Fila de la lista de clientes (también la usan los segmentos). */
+export function customerListItem({ shopId, shopName, note, amountSpent, ...c }: ListRow): CustomerListItem {
+  return {
+    ...c,
+    amountSpent: money(amountSpent),
+    hasNote: !!note,
+    note: note ? note.slice(0, 200) : null,
+    shop: shopId ? { id: shopId, name: shopName! } : null,
   };
 }

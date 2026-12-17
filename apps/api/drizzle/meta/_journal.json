@@ -176,6 +176,41 @@
       "when": 1797459037102,
       "tag": "0024_customers_imported_at",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797466462981,
+      "tag": "0025_companies_store_credit",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797515344659,
+      "tag": "0026_customer_comments",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797517508301,
+      "tag": "0027_comment_refs_attachments",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797519030156,
+      "tag": "0028_customer_segments",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797521584723,
+      "tag": "0029_companies_editable",
+      "breakpoints": true
     }
   ]
 }

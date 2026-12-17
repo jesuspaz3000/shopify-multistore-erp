@@ -40,7 +40,15 @@ export const NAVIGATION: NavSection[] = [
         ],
       },
       { label: 'Órdenes', segment: 'orders', icon: 'orders' },
-      { label: 'Clientes', segment: 'customers', icon: 'customers' },
+      {
+        label: 'Clientes',
+        segment: 'customers',
+        icon: 'customers',
+        children: [
+          { label: 'Segmentos', segment: 'customers/segments' },
+          { label: 'Empresas', segment: 'customers/companies' },
+        ],
+      },
       { label: 'Despachos', segment: 'fulfillment', icon: 'fulfillment' },
     ],
   },

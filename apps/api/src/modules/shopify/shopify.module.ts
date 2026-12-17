@@ -12,6 +12,11 @@ import { ShopifyCollectionPushService } from './collections/shopify-collection-p
 import { ShopifyCustomerImportService } from './customers/shopify-customer-import.service.js';
 import { ShopifyCustomerPushRepository } from './customers/shopify-customer-push.repository.js';
 import { ShopifyCustomerPushService } from './customers/shopify-customer-push.service.js';
+import { ShopifyCompanyPushRepository } from './companies/shopify-company-push.repository.js';
+import { ShopifyCompanyPushService } from './companies/shopify-company-push.service.js';
+import { ShopifySegmentImportService } from './segments/shopify-segment-import.service.js';
+import { ShopifySegmentPushRepository } from './segments/shopify-segment-push.repository.js';
+import { ShopifySegmentPushService } from './segments/shopify-segment-push.service.js';
 import { ShopifyImportRepository } from './import/shopify-import.repository.js';
 import { ShopifyImportService } from './import/shopify-import.service.js';
 import { ShopifyAdminClient } from './shopify-admin.client.js';
@@ -27,7 +32,7 @@ import { ShopifyStockPushService } from './stock-push/shopify-stock-push.service
 @Module({
   imports: [DatabaseModule, AuditModule, IdentityModule, ShopsModule, CatalogModule, InventoryModule, CustomersModule],
   controllers: [ShopifyController],
-  providers: [TokenCipher, ShopifyAdminClient, ShopifyConnectionService, ShopifyImportRepository, ShopifyImportService, ShopifyStockPushRepository, ShopifyStockPushService, ShopifyProductPushRepository, ShopifyProductPushService, ShopifyCollectionPushRepository, ShopifyCollectionPushService, ShopifyCustomerImportService, ShopifyCustomerPushRepository, ShopifyCustomerPushService, ShopifyPollService],
+  providers: [TokenCipher, ShopifyAdminClient, ShopifyConnectionService, ShopifyImportRepository, ShopifyImportService, ShopifyStockPushRepository, ShopifyStockPushService, ShopifyProductPushRepository, ShopifyProductPushService, ShopifyCollectionPushRepository, ShopifyCollectionPushService, ShopifyCustomerImportService, ShopifyCustomerPushRepository, ShopifyCustomerPushService, ShopifySegmentImportService, ShopifySegmentPushRepository, ShopifySegmentPushService, ShopifyCompanyPushRepository, ShopifyCompanyPushService, ShopifyPollService],
   exports: [ShopifyAdminClient, ShopifyConnectionService],
 })
 export class ShopifyModule {}

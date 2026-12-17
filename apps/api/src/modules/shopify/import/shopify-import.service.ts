@@ -31,6 +31,7 @@ import {
   SOURCE_SELECTIONS_QUERY,
 } from '../collections/shopify-collection.queries.js';
 import { ShopifyCustomerImportService } from '../customers/shopify-customer-import.service.js';
+import { ShopifySegmentImportService } from '../segments/shopify-segment-import.service.js';
 import { ShopifyConnectionService } from '../shopify-connection.service.js';
 import {
   LOCATION_LEVELS_QUERY,
@@ -80,6 +81,7 @@ export class ShopifyImportService {
     private readonly taxonomy: TaxonomyService,
     private readonly collections: CollectionsService,
     private readonly customerImporter: ShopifyCustomerImportService,
+    private readonly segmentImporter: ShopifySegmentImportService,
   ) {}
 
   async importShop(tenant: TenantContext, userId: number | null, shopId: number): Promise<ShopifyImportResponse> {
@@ -103,6 +105,9 @@ export class ShopifyImportService {
       const customers = await this.customerImporter.importCustomers(tenant.tenantId, shopId).catch((error: unknown) => {
         warn(null, `No se pudieron traer los clientes: ${error instanceof Error ? error.message : 'error desconocido'}`);
         return null;
+      });
+      await this.segmentImporter.importSegments(tenant.tenantId, shopId).catch((error: unknown) => {
+        warn(null, `No se pudieron traer los segmentos de clientes: ${error instanceof Error ? error.message : 'error desconocido'}`);
       });
 
       const result: ShopifyImportResponse = { locations, products, collections, stock: { adjusted }, customers, warnings };
@@ -188,6 +193,9 @@ export class ShopifyImportService {
       const customers = await this.customerImporter.importCustomers(tenantId, shopId, since).catch((error: unknown) => {
         this.logger.warn(`Sincronización de la tienda ${shopId}: no se pudieron traer los clientes: ${error instanceof Error ? error.message : 'error desconocido'}`);
         return null;
+      });
+      await this.segmentImporter.importSegments(tenantId, shopId).catch((error: unknown) => {
+        this.logger.warn(`Sincronización de la tienda ${shopId}: no se pudieron traer los segmentos: ${error instanceof Error ? error.message : 'error desconocido'}`);
       });
       return {
         products: products.created + products.updated,

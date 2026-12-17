@@ -1,6 +1,7 @@
 'use client';
 
 import { customerAddressSchema } from '@erp/contracts';
+import Alert from '@mui/material/Alert';
 import Autocomplete from '@mui/material/Autocomplete';
 import Button from '@mui/material/Button';
 import Dialog from '@mui/material/Dialog';
@@ -21,14 +22,24 @@ type Props = {
   isNew: boolean;
   /** Errores que devolvió la API para esta dirección (campo -> mensaje). */
   serverErrors?: Record<string, string>;
+  /** Guardando en la API (en la ficha cada cambio se guarda al momento). */
+  saving?: boolean;
+  /** Error al guardar que no es de un campo. */
+  error?: string | null;
   onClose: () => void;
   onSave: (address: AddressDraft) => void;
+  /** Exige dirección y país (direcciones de empresa: Shopify las pide). */
+  requireStreet?: boolean;
+  /** Etiqueta del campo "Empresa" (en una sucursal: "Destinatario"). */
+  companyLabel?: string;
+  /** Título (por defecto "Agregar/Editar dirección"). */
+  title?: string;
 };
 
 type Field = Exclude<keyof AddressDraft, 'uid' | 'id' | 'isDefault'>;
 
 /** Agregar o editar una dirección del cliente (como el diálogo de Shopify). */
-export default function AddressDialog({ address, isNew, serverErrors, onClose, onSave }: Props) {
+export default function AddressDialog({ address, isNew, serverErrors, saving, error, onClose, onSave, requireStreet, companyLabel, title }: Props) {
   return (
     <Dialog open={!!address} onClose={onClose} fullWidth maxWidth="sm">
       {/* Se monta de nuevo en cada apertura: arranca con los datos de esa dirección. */}
@@ -38,15 +49,20 @@ export default function AddressDialog({ address, isNew, serverErrors, onClose, o
           initial={address}
           isNew={isNew}
           serverErrors={serverErrors}
+          saving={saving}
+          error={error}
           onClose={onClose}
           onSave={onSave}
+          requireStreet={requireStreet}
+          companyLabel={companyLabel}
+          title={title}
         />
       )}
     </Dialog>
   );
 }
 
-function AddressFields({ initial, isNew, serverErrors = {}, onClose, onSave }: Omit<Props, 'address'> & { initial: AddressDraft }) {
+function AddressFields({ initial, isNew, serverErrors = {}, saving, error, onClose, onSave, requireStreet, companyLabel = 'Empresa', title: customTitle }: Omit<Props, 'address'> & { initial: AddressDraft }) {
   const countries = useMemo(() => allCountries(), []);
   const [draft, setDraft] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>(serverErrors);
@@ -68,7 +84,10 @@ function AddressFields({ initial, isNew, serverErrors = {}, onClose, onSave }: O
     const parsed = customerAddressSchema.safeParse(draft);
     const next: Record<string, string> = {};
     if (!parsed.success) for (const issue of parsed.error.issues) next[issue.path.join('.')] ??= issue.message;
-    if (!draft.address1.trim() && !draft.city.trim() && !draft.countryCode) next.address1 = 'Escribe la dirección, la ciudad o el país';
+    if (requireStreet) {
+      if (!draft.address1.trim()) next.address1 = 'Escribe la dirección';
+      if (!draft.countryCode) next.countryCode = 'Elige el país';
+    } else if (!draft.address1.trim() && !draft.city.trim() && !draft.countryCode) next.address1 = 'Escribe la dirección, la ciudad o el país';
     if (zones.length > 0 && !zone && draft.address1.trim()) next.province = `Selecciona ${zoneLabel(draft.countryCode).toLowerCase()}`;
     if (Object.keys(next).length > 0) return setErrors(next);
     onSave(zone ? { ...draft, province: zone.name, provinceCode: zone.code } : draft);
@@ -88,12 +107,17 @@ function AddressFields({ initial, isNew, serverErrors = {}, onClose, onSave }: O
 
   // Ciudad, región y código postal en una fila (como Shopify); sin regiones, ciudad y código postal.
   const third = zones.length > 0 ? { xs: 12, sm: 4 } : { xs: 12, sm: 6 };
-  const title = `${isNew ? 'Agregar' : 'Editar'} dirección${draft.isDefault ? ' predeterminada' : ''}`;
+  const title = customTitle ?? `${isNew ? 'Agregar' : 'Editar'} dirección${draft.isDefault ? ' predeterminada' : ''}`;
 
   return (
     <>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
+        {error && (
+          <Alert severity="error" sx={{ mb: 2 }}>
+            {error}
+          </Alert>
+        )}
         <Grid container spacing={2} sx={{ pt: 1 }}>
           <Grid size={12}>
             <Autocomplete
@@ -109,7 +133,7 @@ function AddressFields({ initial, isNew, serverErrors = {}, onClose, onSave }: O
           </Grid>
           <Grid size={{ xs: 12, sm: 6 }}>{text('firstName', 'Nombre', 'given-name')}</Grid>
           <Grid size={{ xs: 12, sm: 6 }}>{text('lastName', 'Apellido', 'family-name')}</Grid>
-          <Grid size={12}>{text('company', 'Empresa', 'organization')}</Grid>
+          <Grid size={12}>{text('company', companyLabel, 'organization')}</Grid>
           <Grid size={12}>{text('address1', 'Dirección', 'address-line1')}</Grid>
           <Grid size={12}>{text('address2', 'Apartamento, local, etc.', 'address-line2')}</Grid>
           <Grid size={third}>{text('city', 'Ciudad', 'address-level2')}</Grid>
@@ -151,10 +175,10 @@ function AddressFields({ initial, isNew, serverErrors = {}, onClose, onSave }: O
         </Grid>
       </DialogContent>
       <DialogActions>
-        <Button color="inherit" onClick={onClose}>
+        <Button color="inherit" onClick={onClose} disabled={saving}>
           Cancelar
         </Button>
-        <Button variant="contained" onClick={save}>
+        <Button variant="contained" onClick={save} loading={saving}>
           Guardar
         </Button>
       </DialogActions>

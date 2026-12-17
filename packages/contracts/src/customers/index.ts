@@ -149,6 +149,8 @@ export type CustomerListItem = {
   amountSpent: string;
   currency: string;
   hasNote: boolean;
+  /** Nota (recortada) para las tablas que la muestran (segmentos). */
+  note: string | null;
   /** Tienda donde vive (null = solo en el ERP). */
   shop: { id: number; name: string } | null;
 };
@@ -157,6 +159,75 @@ export type CustomerAddress = Omit<CustomerAddressData, 'id'> & { id: number };
 
 /** Envío del cliente a su tienda Shopify (null = solo en el ERP, o llegó de Shopify y no se cambió). */
 export type CustomerShopifySync = { status: ShopifyPushStatus; message: string | null; pushedAt: string | null };
+
+/** Empresa (Shopify B2B) de la que el cliente es contacto, con sus permisos por ubicación. */
+export type CustomerCompany = {
+  id: number;
+  name: string;
+  /** Es el contacto principal de la empresa. */
+  isMainContact: boolean;
+  title: string | null;
+  /** Permisos: el rol del contacto en cada ubicación (ej. "Ordering only"). */
+  permissions: { location: string; role: string }[];
+};
+
+/** Saldo de crédito en tienda (una cuenta por moneda). */
+export type CustomerStoreCredit = { amount: string; currency: string };
+
+/** Un hecho de la cronología del cliente (como la de Shopify). */
+export type CustomerTimelineEvent = {
+  at: string;
+  /**
+   * CREATED/UPDATED: en el ERP (user = quién). IMPORTED: se trajo de Shopify. PUSHED: último envío a Shopify.
+   * COMMENT: comentario interno del equipo.
+   */
+  kind: 'CREATED' | 'UPDATED' | 'IMPORTED' | 'PUSHED' | 'COMMENT';
+  user: string | null;
+  /** Solo en COMMENT. `mine`: lo escribió quien mira (puede borrarlo). */
+  comment?: CustomerCommentView;
+};
+
+/** A qué puede apuntar un comentario: @empleado o #cliente/#producto/#variante. */
+export const COMMENT_REF_TYPES = ['user', 'customer', 'product', 'variant'] as const;
+export type CommentRefType = (typeof COMMENT_REF_TYPES)[number];
+
+/**
+ * Referencia dentro del texto: el comentario contiene `@label` (user) o `#label` (el resto) tal cual,
+ * y se muestra como enlace. `productId`: producto de una variante (para enlazar su página).
+ */
+export type CommentRef = { type: CommentRefType; id: number; label: string; productId?: number };
+
+export type CommentAttachment = { id: number; name: string; contentType: string; size: number; isImage: boolean };
+
+export type CustomerCommentView = { id: number; body: string; mine: boolean; refs: CommentRef[]; attachments: CommentAttachment[] };
+
+/** Marca con la que aparece la referencia en el texto. */
+export const commentRefText = (r: Pick<CommentRef, 'type' | 'label'>) => `${r.type === 'user' ? '@' : '#'}${r.label}`;
+
+export const MAX_COMMENT_ATTACHMENTS = 5;
+export const COMMENT_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
+/** Tipos que se aceptan como adjunto (el servidor verifica el contenido real). */
+export const COMMENT_ATTACHMENT_ACCEPT = '.jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.csv,.docx,.xlsx,.pptx';
+
+/** Opción de los buscadores @ y #. `detail`: línea secundaria (email, SKU...). */
+export type CommentRefOption = { id: number; label: string; detail: string | null; productId?: number };
+
+export const MAX_CUSTOMER_COMMENT = 5000;
+
+/** Comentario interno sobre el cliente (solo lo ve el equipo; no va a Shopify). */
+export const commentRefSchema = z.object({
+  type: z.enum(COMMENT_REF_TYPES),
+  id: z.number().int().positive(),
+  label: z.string().trim().min(1).max(255),
+  productId: z.number().int().positive().optional(),
+});
+
+/** Texto (puede ir vacío si lleva adjuntos) y referencias; los archivos van aparte (multipart). */
+export const customerCommentSchema = z.object({
+  body: z.string().trim().max(MAX_CUSTOMER_COMMENT, `Máximo ${MAX_CUSTOMER_COMMENT} caracteres`),
+  refs: z.array(commentRefSchema).max(50).default([]),
+});
+export type CustomerCommentInput = z.infer<typeof customerCommentSchema>;
 
 export type CustomerResponse = {
   id: number;
@@ -184,9 +255,97 @@ export type CustomerResponse = {
   version: number;
   createdAt: string;
   updatedAt: string;
+  /** Lo más reciente primero (hasta 50). */
+  timeline: CustomerTimelineEvent[];
+  /** Empresas (B2B) de las que es contacto, según Shopify. */
+  companies: CustomerCompany[];
+  /** Crédito en tienda; null si la app aún no puede leerlo (falta read_store_credit_accounts) o es solo del ERP. */
+  storeCredit: CustomerStoreCredit[] | null;
 };
 
 /** "Ana Pérez", o el email / teléfono si no tiene nombre (como Shopify). */
 export function customerDisplayName(c: { firstName?: string | null; lastName?: string | null; email?: string | null; phone?: string | null }): string {
   return [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c.phone || 'Cliente sin nombre';
 }
+
+// ---------- segmentos ----------
+
+export * from './segment-query.js';
+
+/** Quién creó el segmento: en Shopify (o venía de allí) o una persona en el ERP. */
+export type SegmentCreator = { kind: 'SHOPIFY' } | { kind: 'USER'; name: string | null };
+
+/** Clientes que cumplen el segmento (null = el ERP no puede contarlos: usa filtros de pedidos, carritos...). */
+export type SegmentStats = { count: number; total: number; percent: number } | null;
+
+export type SegmentListItem = {
+  id: number;
+  name: string;
+  /** Tienda del segmento (null = segmento solo del ERP, sobre todos los clientes que ves). */
+  shop: { id: number; name: string } | null;
+  stats: SegmentStats;
+  /** Fecha de la última creación o edición. */
+  lastActivityAt: string;
+  lastActivity: 'CREATED' | 'EDITED';
+  createdBy: SegmentCreator;
+};
+
+export type SegmentResponse = SegmentListItem & {
+  query: string;
+  version: number;
+  /** Filtros que el ERP no puede contar (los cuenta Shopify). */
+  unsupported: string[];
+  shopify: CustomerShopifySync | null;
+};
+
+export const SEGMENT_NAME_MAX = 255;
+
+export const segmentInputSchema = z.object({
+  name: z.string().trim().min(1, 'Escribe un nombre').max(SEGMENT_NAME_MAX, `Máximo ${SEGMENT_NAME_MAX} caracteres`),
+  query: z.string().trim().min(1, 'Escribe una condición').max(5000),
+});
+export type SegmentInput = z.infer<typeof segmentInputSchema>;
+
+export const segmentCreateSchema = segmentInputSchema.extend({
+  /** Tienda donde se crea (y se envía); null = solo en el ERP. */
+  shopId: z.number().int().positive().nullable(),
+});
+export type SegmentCreateInput = z.infer<typeof segmentCreateSchema>;
+
+export const segmentUpdateSchema = segmentInputSchema.extend({ version: z.number().int().positive() });
+export type SegmentUpdateInput = z.infer<typeof segmentUpdateSchema>;
+
+export const SEGMENT_SORTS = ['name', '-name', 'activity', '-activity'] as const;
+
+export const segmentsQuerySchema = paginationQuerySchema.extend({
+  shop: z
+    .string()
+    .trim()
+    .max(100)
+    .regex(/^[a-z0-9-]+$/)
+    .optional()
+    .catch(undefined),
+  sort: z.enum(SEGMENT_SORTS).default('-activity').catch('-activity'),
+});
+export type SegmentsQuery = z.output<typeof segmentsQuerySchema>;
+
+/** Probar una condición (sin guardar): cuántos clientes la cumplen y una página de ellos. */
+export const segmentPreviewSchema = z.object({
+  query: z.string().trim().min(1, 'Escribe una condición').max(5000),
+  shopId: z.number().int().positive().nullable(),
+  page: z.number().int().min(1).max(10_000).default(1),
+  pageSize: z.number().int().min(1).max(100).default(50),
+});
+export type SegmentPreviewInput = z.input<typeof segmentPreviewSchema>;
+
+export type SegmentPreviewResponse = {
+  stats: SegmentStats;
+  /** Por qué no se puede contar en el ERP (filtros solo de Shopify) o error de la consulta. */
+  message: string | null;
+  items: CustomerListItem[];
+  page: number;
+  pageSize: number;
+};
+
+export const segmentBulkDeleteSchema = z.object({ ids: z.array(z.number().int().positive()).min(1).max(250) });
+export * from './companies.js';

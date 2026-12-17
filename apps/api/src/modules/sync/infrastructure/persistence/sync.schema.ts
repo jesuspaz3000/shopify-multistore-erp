@@ -170,6 +170,8 @@ export const shopifySyncStates = pgTable(
     lastError: text(),
     /** Primera carga completa de clientes (llega cuando la app recibe los permisos de clientes). */
     customersImportedAt: tsz(),
+    /** Qué incluyó esa carga (ej. "v2+b2b+credit"): si ahora se puede traer más (nuevos permisos o B2B), se repite completa. */
+    customersImportKey: varchar({ length: 50 }),
     ...timestamps,
   },
   (t) => [uniqueIndex('shopify_sync_states_shop_uq').on(t.shopId)],
@@ -211,5 +213,61 @@ export const shopifyResourceLinks = pgTable(
     uniqueIndex('shopify_resource_links_shop_type_erp_uq').on(t.shopId, t.resourceType, t.erpId),
     index('shopify_resource_links_tenant_type_erp_idx').on(t.tenantId, t.resourceType, t.erpId),
     index('shopify_resource_links_shop_status_idx').on(t.shopId, t.syncStatus),
+  ],
+);
+
+/** Cola de envíos de segmentos de clientes ERP -> Shopify (crear, editar o eliminar en su tienda). */
+export const shopifySegmentPushes = pgTable(
+  'shopify_segment_pushes',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    shopId: fk()
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    segmentId: fk().notNull(),
+    revision: integer().notNull().default(1),
+    claimedRevision: integer(),
+    status: varchar({ length: 20 }).notNull().default('pending').$type<StockPushStatus>(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: tsz().notNull().defaultNow(),
+    lockedAt: tsz(),
+    lastError: text(),
+    pushedAt: tsz(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('shopify_segment_pushes_segment_uq').on(t.segmentId),
+    index('shopify_segment_pushes_due_idx').on(t.status, t.nextAttemptAt),
+  ],
+);
+
+/** Cola de envíos de empresas ERP -> Shopify: una fila por empresa; se envía su estado ACTUAL (sucursales, contactos, permisos). */
+export const shopifyCompanyPushes = pgTable(
+  'shopify_company_pushes',
+  {
+    id: id(),
+    tenantId: fk()
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    shopId: fk()
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    companyId: fk().notNull(),
+    revision: integer().notNull().default(1),
+    claimedRevision: integer(),
+    status: varchar({ length: 20 }).notNull().default('pending').$type<StockPushStatus>(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: tsz().notNull().defaultNow(),
+    lockedAt: tsz(),
+    lastError: text(),
+    pushedAt: tsz(),
+    ...timestamps,
+  },
+  (t) => [
+    uniqueIndex('shopify_company_pushes_company_uq').on(t.companyId),
+    index('shopify_company_pushes_due_idx').on(t.status, t.nextAttemptAt),
   ],
 );

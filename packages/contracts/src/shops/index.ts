@@ -78,6 +78,7 @@ export const SHOPIFY_REQUIRED_SCOPES = [
   'write_publications',
   'read_customers',
   'write_customers',
+  'read_store_credit_accounts',
 ] as const;
 
 export function missingShopifyScopes(granted: readonly string[]): string[] {
