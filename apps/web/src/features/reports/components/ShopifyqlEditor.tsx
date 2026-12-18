@@ -194,7 +194,7 @@ export default function ShopifyqlEditor({ history, onRun, running, status, summa
       </Popover>
 
       {!collapsed && (
-        <Box sx={(theme) => ({ display: 'flex', borderTop: 1, borderColor: 'divider', fontFamily: MONO, fontSize: 13, lineHeight: `${LINE}px`, ...tokenColors(theme) })}>
+        <Box sx={(theme) => ({ display: 'flex', borderTop: 1, borderColor: 'divider', fontFamily: MONO, fontSize: 13, lineHeight: `${LINE}px`, letterSpacing: 0, ...tokenColors(theme) })}>
           <Box aria-hidden sx={{ py: `${PAD}px`, pl: 1.5, pr: 1, textAlign: 'right', color: 'text.disabled', userSelect: 'none', minWidth: 40, bgcolor: 'action.hover' }}>
             {Array.from({ length: lines }, (_, i) => (
               <div key={i}>{i + 1}</div>

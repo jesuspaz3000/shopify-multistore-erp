@@ -82,7 +82,7 @@ export default function QueryEditor({ value, onChange, onRun, error, readOnly }:
   return (
     <Box
       onClick={() => area.current?.focus()}
-      sx={[{ display: 'flex', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 13, lineHeight: `${LINE}px`, cursor: 'text', color: 'text.primary' }, vars]}
+      sx={[{ display: 'flex', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 13, lineHeight: `${LINE}px`, letterSpacing: 0, cursor: 'text', color: 'text.primary' }, vars]}
     >
       <Box aria-hidden sx={{ color: 'text.disabled', textAlign: 'right', pr: 2, userSelect: 'none', minWidth: 28 }}>
         {Array.from({ length: total }, (_, i) => (
