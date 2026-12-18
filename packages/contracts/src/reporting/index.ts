@@ -96,3 +96,35 @@ export function deviceLabel(device: string): string {
   const map: Record<string, string> = { desktop: 'Escritorio', mobile: 'Móvil', tablet: 'Tableta', 'smart tv': 'Smart TV', other: 'Otro' };
   return map[device.toLowerCase()] ?? device;
 }
+
+// ---------- Vista en tiempo real ----------
+
+export const liveQuerySchema = analyticsQuerySchema.pick({ shop: true });
+export type LiveQuery = z.output<typeof liveQuerySchema>;
+
+/** Un lugar del globo: ciudad con sus coordenadas y cuántas sesiones o pedidos hay ahí. */
+export type LivePoint = { lat: number; lng: number; label: string; count: number };
+
+/** Vista en tiempo real: lo de ahora (últimos minutos) y lo de hoy, en la zona horaria de la tienda. */
+export type LiveView = {
+  /** Cuándo se leyó de Shopify (ISO). */
+  at: string;
+  currency: string | null;
+  timezone: string | null;
+  shops: AnalyticsDashboard['shops'];
+  /** Visitantes de la tienda online en los últimos 5 minutos. */
+  visitorsNow: number;
+  /** Hoy, por hora (sin comparar). */
+  totalSales: AnalyticsMetric;
+  sessions: AnalyticsMetric;
+  orders: AnalyticsMetric;
+  /** Comportamiento de clientes en los últimos 10 minutos. */
+  behavior: { activeCarts: number; checkingOut: number; purchased: number };
+  sessionsByLocation: AnalyticsRow[];
+  salesByProduct: AnalyticsRow[];
+  /** Clientes que compraron hoy. */
+  customers: { new: number; returning: number };
+  /** Globo: visitantes de los últimos 5 minutos y pedidos de hoy, por ciudad. */
+  visitors: LivePoint[];
+  orderPoints: LivePoint[];
+};

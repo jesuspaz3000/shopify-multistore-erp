@@ -39,21 +39,19 @@ const GROUP_LIMIT = 10;
 
 export type AnalyticsQueries = Record<'sales' | 'fulfilled' | 'sessions' | 'breakdown' | 'marketingSessions' | 'marketingSales' | 'sellThrough' | 'cohorts' | GroupName, string>;
 
+/** Una tarjeta agrupada (ej. sesiones por ubicación) en un periodo ("SINCE today UNTIL today"). */
+export function groupQuery(name: GroupName, period: string): string {
+  const g: { from: string; metric: string; dims: readonly string[]; where?: string } = GROUPS[name];
+  return `FROM ${g.from} SHOW ${g.metric} GROUP BY ${g.dims.join(', ')}${g.where ? ` WHERE ${g.where}` : ''} ${period} ORDER BY ${g.metric} DESC LIMIT ${GROUP_LIMIT}`;
+}
+
 /** Las consultas ShopifyQL del panel para el periodo elegido (comparado con el periodo anterior). */
 export function analyticsQueries(range: AnalyticsQuery['range']): AnalyticsQueries {
   const { since, until, granularity } = growthRangeQuery(range);
   const period = `SINCE ${since} UNTIL ${until}`;
   const compare = `${period} COMPARE TO previous_period`;
   const series = (from: string, metrics: string) => `FROM ${from} SHOW ${metrics} TIMESERIES ${granularity} ${compare}`;
-  const groups = Object.fromEntries(
-    GROUP_NAMES.map((name) => {
-      const g: { from: string; metric: string; dims: readonly string[]; where?: string } = GROUPS[name];
-      return [
-        name,
-        `FROM ${g.from} SHOW ${g.metric} GROUP BY ${g.dims.join(', ')}${g.where ? ` WHERE ${g.where}` : ''} ${period} ORDER BY ${g.metric} DESC LIMIT ${GROUP_LIMIT}`,
-      ];
-    }),
-  ) as Record<GroupName, string>;
+  const groups = Object.fromEntries(GROUP_NAMES.map((name) => [name, groupQuery(name, period)])) as Record<GroupName, string>;
   return {
     sales: series('sales', 'gross_sales, total_sales, orders, customers, returning_customers, average_order_value'),
     fulfilled: series('fulfillments', 'orders_fulfilled'),
@@ -71,7 +69,7 @@ export function analyticsQueries(range: AnalyticsQuery['range']): AnalyticsQueri
 
 // ---------- Lectura de una tienda ----------
 
-const num = (v: string | null | undefined) => (v == null || v === '' ? 0 : Number(v) || 0);
+export const num = (v: string | null | undefined) => (v == null || v === '' ? 0 : Number(v) || 0);
 
 type SeriesPoint = { at: string; previousAt: string | null; cur: Record<string, number>; prev: Record<string, number> };
 
@@ -101,7 +99,7 @@ const part = (v: string | null | undefined, dim: string): string | null => {
   return v;
 };
 
-function readGroup(name: GroupName, rows: Row[]): AnalyticsRow[] {
+export function readGroup(name: GroupName, rows: Row[]): AnalyticsRow[] {
   const g = GROUPS[name];
   return rows.map((r) => ({
     label: g.dims.map((d) => part(r[d], d)).filter(Boolean).join(' · ') || 'Desconocido',
@@ -155,7 +153,7 @@ export function parseShopAnalytics(range: AnalyticsQuery['range'], rows: Record<
 
 // ---------- Suma de tiendas y armado del panel ----------
 
-const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
+export const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
 
 /** Series de varias tiendas: mismo periodo, se suman punto a punto. */
 function mergeSeries(list: SeriesPoint[][]): SeriesPoint[] {
@@ -173,7 +171,7 @@ function mergeSeries(list: SeriesPoint[][]): SeriesPoint[] {
   });
 }
 
-function mergeRows(list: AnalyticsRow[][], limit = GROUP_LIMIT): AnalyticsRow[] {
+export function mergeRows(list: AnalyticsRow[][], limit = GROUP_LIMIT): AnalyticsRow[] {
   const map = new Map<string, number>();
   for (const rows of list) for (const r of rows) map.set(r.label, (map.get(r.label) ?? 0) + r.value);
   return [...map.entries()]

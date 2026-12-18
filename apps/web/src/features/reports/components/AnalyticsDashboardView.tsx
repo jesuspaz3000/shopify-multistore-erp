@@ -241,7 +241,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Empty() {
+export function Empty() {
   return (
     <Typography variant="body2" sx={{ color: 'text.secondary', m: 'auto', py: 4, textAlign: 'center' }}>
       {EMPTY}
@@ -331,7 +331,7 @@ function Legend({ color, label, dashed }: { color: string; label: string; dashed
 }
 
 /** Barras horizontales proporcionales al mayor valor (como "Sesiones por ubicación"). */
-function Bars({ rows, format }: { rows: AnalyticsRow[]; format: Fmt }) {
+export function Bars({ rows, format }: { rows: AnalyticsRow[]; format: Fmt }) {
   if (!rows.length) return <Empty />;
   const max = Math.max(...rows.map((r) => r.value), 0) || 1;
   return (

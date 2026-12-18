@@ -1,6 +1,6 @@
 import { Controller, Get, Query, UseGuards } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { type AnalyticsDashboard, type AnalyticsQuery, analyticsQuerySchema } from '@erp/contracts';
+import { type AnalyticsDashboard, type AnalyticsQuery, analyticsQuerySchema, type LiveQuery, liveQuerySchema, type LiveView } from '@erp/contracts';
 import type { TenantContext } from '../../shared/http/request-context.js';
 import { CurrentTenant, RequirePermission } from '../../shared/tenancy/current-tenant.decorator.js';
 import { TenantGuard } from '../identity/index.js';
@@ -12,6 +12,14 @@ import { AnalyticsService } from './analytics.service.js';
 @Controller('tenants/:tenant/analytics')
 export class ReportingController {
   constructor(private readonly analytics: AnalyticsService) {}
+
+  // Ruta fija antes de la raíz por claridad (el adaptador Express compara en orden).
+  @Get('live')
+  @RequirePermission('reports:read')
+  @ApiOperation({ summary: 'Vista en tiempo real (?shop): visitantes de los últimos minutos, comportamiento, ventas y sesiones de hoy, y lugares para el globo' })
+  live(@CurrentTenant() tenant: TenantContext, @Query({ schema: liveQuerySchema }) query: LiveQuery): Promise<LiveView> {
+    return this.analytics.live(tenant, query);
+  }
 
   @Get()
   @RequirePermission('reports:read')

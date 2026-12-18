@@ -1,14 +1,17 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { type AnalyticsDashboard, type AnalyticsQuery, type GrowthShopRef, growthRangeQuery } from '@erp/contracts';
+import { type AnalyticsDashboard, type AnalyticsQuery, type GrowthShopRef, growthRangeQuery, type LiveQuery, type LiveView } from '@erp/contracts';
 import { and, asc, eq } from 'drizzle-orm';
 import { DB, type Database } from '../../shared/database/database.module.js';
 import type { TenantContext } from '../../shared/http/request-context.js';
 import { ShopifyConnectionService } from '../shopify/index.js';
 import { shops } from '../shops/shops.schema.js';
-import { type AnalyticsQueries, analyticsQueries, buildDashboard, parseShopAnalytics, type Row, type ShopAnalytics } from './analytics.queries.js';
+import { analyticsQueries, buildDashboard, parseShopAnalytics, type Row } from './analytics.queries.js';
+import { buildLive, liveQueries, parseShopLive } from './live.queries.js';
 
 /** Shopify actualiza estos informes cada pocos minutos: no hace falta consultarlos en cada visita. */
 const CACHE_MS = 5 * 60_000;
+/** La vista en tiempo real se refresca seguido: medio minuto alcanza para no repetir consultas entre pestañas. */
+const LIVE_CACHE_MS = 30_000;
 /** Consultas a la vez por tienda (para no chocar con el límite de la API de Shopify). */
 const CONCURRENCY = 6;
 
@@ -36,7 +39,7 @@ const todayIn = (timeZone: string | null) => new Intl.DateTimeFormat('en-CA', { 
 @Injectable()
 export class AnalyticsService {
   private readonly logger = new Logger(AnalyticsService.name);
-  private readonly cache = new Map<string, { at: number; data: ShopAnalytics }>();
+  private readonly cache = new Map<string, { at: number; ttl: number; data: unknown }>();
 
   constructor(
     @Inject(DB) private readonly db: Database,
@@ -44,44 +47,63 @@ export class AnalyticsService {
   ) {}
 
   async dashboard(tenant: TenantContext, query: AnalyticsQuery): Promise<AnalyticsDashboard> {
-    const list = await this.shopsFor(tenant, query.shop);
-    const included: { shop: ShopRow; data: ShopAnalytics }[] = [];
+    const r = await this.collect(tenant, query.shop, (shop) =>
+      this.cached(`${shop.id}|${query.range}`, CACHE_MS, async () => parseShopAnalytics(query.range, await this.run(tenant.tenantId, shop.id, analyticsQueries(query.range)))),
+    );
+    return {
+      range: query.range,
+      granularity: growthRangeQuery(query.range).granularity,
+      currency: r.currency,
+      timezone: r.timezone,
+      shops: r.shops,
+      ...buildDashboard(r.data, todayIn(r.timezone ?? r.firstZone)),
+    };
+  }
+
+  /** Vista en tiempo real: visitantes y comportamiento de los últimos minutos, y lo de hoy. */
+  async live(tenant: TenantContext, query: LiveQuery): Promise<LiveView> {
+    const r = await this.collect(tenant, query.shop, (shop) =>
+      this.cached(`${shop.id}|live`, LIVE_CACHE_MS, async () => parseShopLive(await this.run(tenant.tenantId, shop.id, liveQueries()))),
+    );
+    return { at: new Date().toISOString(), currency: r.currency, timezone: r.timezone, shops: r.shops, ...buildLive(r.data) };
+  }
+
+  /**
+   * Lee cada tienda conectada (o la de la URL) y separa las que fallan o no tienen el permiso.
+   * Se suman solo las de la moneda con más tiendas (a igualdad, la de la primera).
+   */
+  private async collect<T>(tenant: TenantContext, handle: string | undefined, load: (shop: ShopRow) => Promise<T>) {
+    const list = await this.shopsFor(tenant, handle);
+    const included: { shop: ShopRow; data: T }[] = [];
     const missingScope: GrowthShopRef[] = [];
     const failed: AnalyticsDashboard['shops']['failed'] = [];
     await Promise.all(
       list.map(async (shop) => {
         try {
-          included.push({ shop, data: await this.shopData(tenant.tenantId, shop.id, query.range) });
+          included.push({ shop, data: await load(shop) });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           if (isMissingScope(message)) missingScope.push(ref(shop));
           else {
-            this.logger.warn('No se pudo leer el panel de Shopify', { shopId: shop.id, message });
+            this.logger.warn('No se pudieron leer las estadísticas de Shopify', { shopId: shop.id, message });
             failed.push({ ...ref(shop), message });
           }
         }
       }),
     );
 
-    // La moneda con más tiendas (a igualdad, la de la primera); las demás no se suman.
     included.sort((a, b) => a.shop.id - b.shop.id);
     const byCurrency = new Map<string, number>();
     for (const { shop } of included) byCurrency.set(shop.currencyCode, (byCurrency.get(shop.currencyCode) ?? 0) + 1);
     const currency = [...byCurrency.entries()].reduce<[string, number] | null>((best, e) => (!best || e[1] > best[1] ? e : best), null)?.[0] ?? null;
     const counted = included.filter((x) => x.shop.currencyCode === currency);
     const zones = new Set(counted.map((x) => x.shop.ianaTimezone));
-    const timezone = zones.size === 1 ? ([...zones][0] ?? null) : null;
-
     return {
-      range: query.range,
-      granularity: growthRangeQuery(query.range).granularity,
       currency,
-      timezone,
+      timezone: zones.size === 1 ? ([...zones][0] ?? null) : null,
+      firstZone: counted[0]?.shop.ianaTimezone ?? null,
       shops: { included: counted.map((x) => ref(x.shop)), missingScope, otherCurrency: included.filter((x) => x.shop.currencyCode !== currency).map((x) => ref(x.shop)), failed },
-      ...buildDashboard(
-        counted.map((x) => x.data),
-        todayIn(timezone ?? counted[0]?.shop.ianaTimezone ?? null),
-      ),
+      data: counted.map((x) => x.data),
     };
   }
 
@@ -97,14 +119,20 @@ export class AnalyticsService {
     return visible.filter((s) => s.status === 'installed');
   }
 
-  private async shopData(tenantId: number, shopId: number, range: AnalyticsQuery['range']): Promise<ShopAnalytics> {
-    const key = `${shopId}|${range}`;
+  /** Lo guardado si es reciente; si no, se vuelve a leer de Shopify. */
+  private async cached<T>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
     const hit = this.cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) return hit.data;
+    if (hit && Date.now() - hit.at < hit.ttl) return hit.data as T;
+    const data = await load();
+    for (const [k, v] of this.cache) if (Date.now() - v.at >= v.ttl) this.cache.delete(k);
+    this.cache.set(key, { at: Date.now(), ttl, data });
+    return data;
+  }
 
-    const queries = analyticsQueries(range);
-    const names = Object.keys(queries) as (keyof AnalyticsQueries)[];
-    const rows = {} as Record<keyof AnalyticsQueries, Row[]>;
+  /** Ejecuta un grupo de consultas ShopifyQL en una tienda (unas cuantas a la vez). */
+  private async run<K extends string>(tenantId: number, shopId: number, queries: Record<K, string>): Promise<Record<K, Row[]>> {
+    const names = Object.keys(queries) as K[];
+    const rows = {} as Record<K, Row[]>;
     let next = 0;
     const worker = async () => {
       while (next < names.length) {
@@ -116,11 +144,7 @@ export class AnalyticsService {
       }
     };
     await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    const data = parseShopAnalytics(range, rows);
-
-    for (const [k, v] of this.cache) if (Date.now() - v.at >= CACHE_MS) this.cache.delete(k);
-    this.cache.set(key, { at: Date.now(), data });
-    return data;
+    return rows;
   }
 }
 

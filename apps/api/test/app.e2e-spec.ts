@@ -1243,6 +1243,8 @@ describe('API (e2e)', () => {
         if (name === 'AnalyticsShopifyql') {
           const q: string = variables.query;
           if (q.startsWith('FROM sales SHOW gross_sales')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ hour: '2026-12-17T05:00:00Z', comparison_hour__previous_period: '2026-12-16T05:00:00Z', gross_sales: '120', total_sales: '100', orders: '2', customers: '2', returning_customers: '1', average_order_value: '50', comparison_gross_sales__previous_period: '60' }] }, parseErrors: [] } } });
+          if (q.startsWith('FROM sessions SHOW online_store_visitors')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ online_store_visitors: '3' }] }, parseErrors: [] } } });
+          if (q.startsWith('FROM sessions SHOW sessions GROUP BY session_country, session_city, session_latitude')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ session_country: 'Peru', session_city: 'Lima', session_latitude: '-12.05', session_longitude: '-77.04', sessions: '3' }] }, parseErrors: [] } } });
           if (q.startsWith('FROM sessions SHOW sessions GROUP BY session_device_type')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ session_device_type: 'mobile', sessions: '7' }] }, parseErrors: [] } } });
           return json({ data: { shopifyqlQuery: { tableData: { rows: [] }, parseErrors: [] } } });
         }
@@ -1451,6 +1453,10 @@ describe('API (e2e)', () => {
         });
         expect(panel.cohorts).toHaveLength(12);
         await a.agent.get(`${t}/analytics?shop=no-existe`).expect(404);
+        // Vista en tiempo real: visitantes de ahora y sus lugares en el globo.
+        const live = (await a.agent.get(`${t}/analytics/live`).expect(200)).body;
+        expect(live).toMatchObject({ currency: 'PEN', visitorsNow: 3, visitors: [{ lat: -12.05, lng: -77.04, count: 3, label: 'Lima, Peru' }], orderPoints: [] });
+        await a.agent.get(`${t}/analytics/live?shop=no-existe`).expect(404);
 
         // Descuentos: crear, leer, editar, filtrar, desactivar y eliminar, siempre directamente en Shopify.
         const orderDiscount = {
