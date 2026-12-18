@@ -1,2 +1,2 @@
-// API publica de reportes consolidados y tipos de cambio (solo lectura).
-export {};
+// API pública de Informes y estadísticas.
+export { ReportingModule } from './reporting.module.js';

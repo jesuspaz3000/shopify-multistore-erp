@@ -67,7 +67,15 @@ export const NAVIGATION: NavSection[] = [
         ],
       },
       { label: 'Descuentos', segment: 'marketing/discounts', icon: 'discounts' },
-      { label: 'Reportes', segment: 'reports', icon: 'reports' },
+      {
+        label: 'Informes y estadísticas',
+        segment: 'reports',
+        icon: 'reports',
+        children: [
+          { label: 'Informes', segment: 'reports/list' },
+          { label: 'Vista en tiempo real', segment: 'reports/live' },
+        ],
+      },
     ],
   },
   {

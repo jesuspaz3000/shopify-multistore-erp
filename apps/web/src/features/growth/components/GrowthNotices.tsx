@@ -6,7 +6,16 @@ import TextLink from '@/components/ui/TextLink';
 const names = (list: { name: string }[]) => list.map((s) => s.name).join(', ');
 
 /** Por qué faltan datos: tienda sin conectar, sin el permiso read_reports, con otra moneda o con error de Shopify. */
-export default function GrowthNotices({ data, settingsHref }: { data: GrowthOverview; settingsHref: string }) {
+export default function GrowthNotices({
+  data,
+  settingsHref,
+  subject = 'El rendimiento de marketing',
+}: {
+  data: Pick<GrowthOverview, 'shops'>;
+  settingsHref: string;
+  /** Qué se lee de Shopify (para el aviso sin tiendas). */
+  subject?: string;
+}) {
   const { included, missingScope, otherCurrency, failed } = data.shops;
   const nothing = !included.length && !missingScope.length && !failed.length && !otherCurrency.length;
   if (!nothing && !missingScope.length && !otherCurrency.length && !failed.length) return null;
@@ -15,7 +24,7 @@ export default function GrowthNotices({ data, settingsHref }: { data: GrowthOver
     <Stack spacing={1}>
       {nothing && (
         <Alert severity="info">
-          No hay tiendas conectadas a Shopify. El rendimiento de marketing se lee de Shopify: conecta una tienda en{' '}
+          No hay tiendas conectadas a Shopify. {subject} se lee de Shopify: conecta una tienda en{' '}
           <TextLink href={settingsHref}>Configuración → Tiendas</TextLink>.
         </Alert>
       )}

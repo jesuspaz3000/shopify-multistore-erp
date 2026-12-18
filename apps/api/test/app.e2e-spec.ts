@@ -1239,6 +1239,13 @@ describe('API (e2e)', () => {
         if (name === 'DiscountLookupProducts') {
           return json({ data: { products: { nodes: [{ id: gid('Product', 900), title: 'Tabla', featuredMedia: null, variantsCount: { count: 2 }, variants: { nodes: [{ id: gid('ProductVariant', 901), title: 'S' }, { id: gid('ProductVariant', 902), title: 'M' }] } }] } } });
         }
+        // Informes y estadísticas: ShopifyQL con filas de texto (vacías = sin datos en el periodo).
+        if (name === 'AnalyticsShopifyql') {
+          const q: string = variables.query;
+          if (q.startsWith('FROM sales SHOW gross_sales')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ hour: '2026-12-17T05:00:00Z', comparison_hour__previous_period: '2026-12-16T05:00:00Z', gross_sales: '120', total_sales: '100', orders: '2', customers: '2', returning_customers: '1', average_order_value: '50', comparison_gross_sales__previous_period: '60' }] }, parseErrors: [] } } });
+          if (q.startsWith('FROM sessions SHOW sessions GROUP BY session_device_type')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ session_device_type: 'mobile', sessions: '7' }] }, parseErrors: [] } } });
+          return json({ data: { shopifyqlQuery: { tableData: { rows: [] }, parseErrors: [] } } });
+        }
         // Crecimiento: ShopifyQL (mismas columnas que devuelve Shopify; valores como texto).
         if (name === 'GrowthShopifyql') {
           const q: string = variables.query;
@@ -1434,6 +1441,16 @@ describe('API (e2e)', () => {
         // Periodo o modelo desconocidos usan los de siempre; una tienda que no existe es 404.
         expect((await a.agent.get(`${t}/growth?shop=${shop.handle}&range=x&model=y`).expect(200)).body).toMatchObject({ range: '30d', model: 'last_non_direct_click' });
         await a.agent.get(`${t}/growth?shop=no-existe`).expect(404);
+
+        // Informes y estadísticas: panel de control con lo de Shopify (y los periodos desconocidos usan "Hoy").
+        const panel = (await a.agent.get(`${t}/analytics?range=x`).expect(200)).body;
+        expect(panel).toMatchObject({
+          range: 'today', granularity: 'hour', currency: 'PEN', shops: { included: [{ id: shop.id }], failed: [], missingScope: [] },
+          grossSales: { value: 120, previous: 60 }, orders: { value: 2 }, returningCustomerRate: { value: 0.5 }, averageOrderValue: { value: 50 },
+          sessionsByDevice: [{ label: 'Móvil', value: 7 }], salesByChannel: [],
+        });
+        expect(panel.cohorts).toHaveLength(12);
+        await a.agent.get(`${t}/analytics?shop=no-existe`).expect(404);
 
         // Descuentos: crear, leer, editar, filtrar, desactivar y eliminar, siempre directamente en Shopify.
         const orderDiscount = {

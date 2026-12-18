@@ -7,6 +7,7 @@ import { CustomersModule } from './modules/customers/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { InventoryModule } from './modules/inventory/index.js';
 import { MarketingModule } from './modules/marketing/index.js';
+import { ReportingModule } from './modules/reporting/index.js';
 import { ShopifyModule } from './modules/shopify/index.js';
 import { ShopsModule } from './modules/shops/index.js';
 import { HealthModule } from './shared/health/health.module.js';
@@ -31,6 +32,7 @@ import { RateLimitModule } from './shared/http/rate-limit.js';
     CatalogModule,
     CustomersModule,
     MarketingModule,
+    ReportingModule,
   ],
 })
 export class AppModule {}
