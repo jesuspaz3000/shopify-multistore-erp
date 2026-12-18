@@ -1172,6 +1172,7 @@ describe('API (e2e)', () => {
         },
       });
       const discountNodes: DNode[] = [];
+      const reportQueries: string[] = [];
       const realFetch = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
@@ -1238,6 +1239,21 @@ describe('API (e2e)', () => {
         }
         if (name === 'DiscountLookupProducts') {
           return json({ data: { products: { nodes: [{ id: gid('Product', 900), title: 'Tabla', featuredMedia: null, variantsCount: { count: 2 }, variants: { nodes: [{ id: gid('ProductVariant', 901), title: 'S' }, { id: gid('ProductVariant', 902), title: 'M' }] } }] } } });
+        }
+        // Informes: ShopifyQL con columnas (nombres de Shopify) y filas de texto; un FROM desconocido es un error de ShopifyQL.
+        if (name === 'ReportShopifyql') {
+          const raw: string = variables.query;
+          reportQueries.push(raw);
+          const q = raw.replace(/\s+/g, ' ');
+          if (q.startsWith('FROM nada')) return json({ data: { shopifyqlQuery: { tableData: null, parseErrors: ['Schema Error: Invalid dataset in FROM clause - nada'], parseWarnings: [] } } });
+          if (q.startsWith('FROM sessions SHOW sessions GROUP BY session_device_type')) {
+            const columns = [
+              { name: 'session_device_type', dataType: 'STRING', displayName: 'Session device type' },
+              { name: 'sessions', dataType: 'INTEGER', displayName: 'Sessions' },
+            ];
+            return json({ data: { shopifyqlQuery: { tableData: { columns, rows: [{ session_device_type: 'desktop', sessions: '10' }] }, parseErrors: [], parseWarnings: [] } } });
+          }
+          return json({ data: { shopifyqlQuery: { tableData: { columns: [], rows: [] }, parseErrors: [], parseWarnings: [] } } });
         }
         // Informes y estadísticas: ShopifyQL con filas de texto (vacías = sin datos en el periodo).
         if (name === 'AnalyticsShopifyql') {
@@ -1457,6 +1473,52 @@ describe('API (e2e)', () => {
         const live = (await a.agent.get(`${t}/analytics/live`).expect(200)).body;
         expect(live).toMatchObject({ currency: 'PEN', visitorsNow: 3, visitors: [{ lat: -12.05, lng: -77.04, count: 3, label: 'Lima, Peru' }], orderPoints: [] });
         await a.agent.get(`${t}/analytics/live?shop=no-existe`).expect(404);
+
+        // Informes: lista (predeterminados + exploraciones), ejecutar con periodo y comparación, fijar y "Última consulta".
+        const reportList = (await a.agent.get(`${t}/reports`).expect(200)).body;
+        expect(reportList.length).toBeGreaterThan(50);
+        expect(reportList.find((r: { key: string }) => r.key === 'sessions-by-device-type')).toMatchObject({
+          name: 'Sesiones por tipo de dispositivo', category: 'behavior', createdBy: 'Shopify', pinned: false, lastViewedAt: null,
+        });
+        const report = (await a.agent.get(`${t}/reports/sessions-by-device-type/run?range=7d&compare=true`).expect(200)).body;
+        expect(report).toMatchObject({
+          name: 'Sesiones por tipo de dispositivo', currency: 'PEN', shop: { id: shop.id },
+          columns: [{ name: 'session_device_type', label: 'Tipo de dispositivo', role: 'value' }, { name: 'sessions', label: 'Sesiones', role: 'value', base: 'sessions' }],
+          rows: [['Escritorio', 10]],
+        });
+        // Con el periodo y el formato de Shopify, y WITH TOTALS para la fila de totales.
+        expect(reportQueries.at(-1)).toBe(
+          'FROM sessions\n  SHOW sessions\n  GROUP BY session_device_type WITH TOTALS\n  SINCE startOfDay(-7d) UNTIL today\n  COMPARE TO previous_period\n  ORDER BY sessions DESC',
+        );
+        expect(report.query).toBe(reportQueries.at(-1));
+        // Sin ?compare compara con el periodo anterior (como Shopify); compare=false lo quita.
+        await a.agent.get(`${t}/reports/sessions-by-device-type/run?range=today&compare=false`).expect(200);
+        expect(reportQueries.at(-1)).not.toContain('COMPARE TO');
+        await a.agent.put(`${t}/reports/sessions-by-device-type/pin`).send({ pinned: true }).expect(204);
+        const viewed = (await a.agent.get(`${t}/reports`).expect(200)).body.find((r: { key: string }) => r.key === 'sessions-by-device-type');
+        expect(viewed.pinned).toBe(true);
+        expect(viewed.lastViewedAt).not.toBeNull();
+        await a.agent.get(`${t}/reports/no-existe/run`).expect(404);
+        await a.agent.get(`${t}/reports/sessions-by-device-type/run?shop=no-existe`).expect(404);
+
+        // Exploración: errores de ShopifyQL en español; guardar, editar (nombre único) y eliminar.
+        const badQuery = (await a.agent.post(`${t}/reports/run`).send({ query: 'FROM nada SHOW x' }).expect(400)).body;
+        expect(badQuery.message).toBe("No existe el conjunto de datos 'nada' (FROM)");
+        await a.agent.post(`${t}/reports/run`).send({ query: 'SHOW x' }).expect(400);
+        const adhoc = (await a.agent.post(`${t}/reports/run`).send({ query: 'FROM sessions SHOW sessions GROUP BY session_device_type' }).expect(200)).body;
+        expect(adhoc).toMatchObject({ key: null, kind: 'exploration', rows: [['Escritorio', 10]] });
+        const { key: exploration } = (await a.agent.post(`${t}/reports/explorations`).send({ name: 'Mis sesiones', query: 'FROM sessions SHOW sessions GROUP BY session_device_type' }).expect(201)).body;
+        expect(exploration).toMatch(/^e-\d+$/);
+        await a.agent.post(`${t}/reports/explorations`).send({ name: 'mis SESIONES', query: 'FROM sales SHOW total_sales' }).expect(409);
+        expect((await a.agent.get(`${t}/reports`).expect(200)).body[0]).toMatchObject({ key: exploration, name: 'Mis sesiones', category: 'custom', kind: 'exploration' });
+        expect((await a.agent.get(`${t}/reports/${exploration}/run`).expect(200)).body).toMatchObject({ name: 'Mis sesiones', rows: [['Escritorio', 10]] });
+        // Una exploración se ejecuta tal cual se guardó.
+        expect(reportQueries.at(-1)).toBe('FROM sessions SHOW sessions GROUP BY session_device_type');
+        expect((await a.agent.get(`${t}/reports/explorations/${exploration}`).expect(200)).body).toMatchObject({ name: 'Mis sesiones', query: 'FROM sessions SHOW sessions GROUP BY session_device_type', canEdit: true });
+        await a.agent.get(`${t}/reports/explorations/sessions-over-time`).expect(404);
+        await a.agent.put(`${t}/reports/explorations/${exploration}`).send({ name: 'Sesiones por equipo', query: 'FROM sessions SHOW sessions GROUP BY session_device_type' }).expect(200);
+        await a.agent.delete(`${t}/reports/explorations/${exploration}`).expect(204);
+        await a.agent.get(`${t}/reports/${exploration}/run`).expect(404);
 
         // Descuentos: crear, leer, editar, filtrar, desactivar y eliminar, siempre directamente en Shopify.
         const orderDiscount = {

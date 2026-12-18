@@ -9,3 +9,4 @@ export * from '../../../modules/catalog/taxonomy/taxonomy.schema.js';
 export * from '../../../modules/customers/customers.schema.js';
 export * from '../../../modules/customers/companies.schema.js';
 export * from '../../../modules/customers/segments.schema.js';
+export * from '../../../modules/reporting/reports.schema.js';
