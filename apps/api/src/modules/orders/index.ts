@@ -1,2 +1,2 @@
-// API publica de ordenes (lineas, impuestos, descuentos, pagos, reembolsos, devoluciones): lo unico que otros modulos pueden importar.
-export {};
+// API pública de pedidos: lo único que otros módulos pueden importar.
+export { OrdersModule } from './orders.module.js';

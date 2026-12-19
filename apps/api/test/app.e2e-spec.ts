@@ -1171,6 +1171,50 @@ describe('API (e2e)', () => {
           },
         },
       });
+      // Pedidos de Shopify (con la forma de la consulta OrderDetail; la lista lee los mismos campos).
+      const remoteOrder = (n: number, orderName: string, financial: string) => ({
+        id: gid('Order', n), legacyResourceId: String(n), name: orderName, createdAt: new Date(Date.now() - n).toISOString(), closed: false, cancelledAt: null as string | null, cancelReason: null as string | null,
+        test: false, displayFinancialStatus: financial, displayFulfillmentStatus: 'UNFULFILLED', returnStatus: 'NO_RETURN', tags: [] as string[], currentSubtotalLineItemsQuantity: 1,
+        totalPriceSet: { shopMoney: { amount: '40.0', currencyCode: 'PEN' } }, customer: { id: gid('Customer', 800), displayName: 'Ana Pérez', email: 'ana@example.com', phone: null, numberOfOrders: '2' },
+        channelInformation: null, app: { name: 'Draft Orders' }, email: 'ana@example.com', phone: null, note: null as string | null, canMarkAsPaid: financial !== 'PAID', discountCodes: [],
+        paymentGatewayNames: ['manual'], shippingAddress: { formatted: ['Ana Pérez', 'Av. Larco 1', 'Lima', 'Perú'] }, billingAddress: null, shippingLine: null,
+        subtotalPriceSet: { shopMoney: { amount: '40.0' } }, totalDiscountsSet: { shopMoney: { amount: '0.0' } }, totalShippingPriceSet: { shopMoney: { amount: '0.0' } },
+        totalTaxSet: { shopMoney: { amount: '0.0' } }, totalReceivedSet: { shopMoney: { amount: financial === 'PAID' ? '40.0' : '0.0' } }, totalRefundedSet: { shopMoney: { amount: '0.0' } },
+        totalOutstandingSet: { shopMoney: { amount: financial === 'PAID' ? '0.0' : '40.0' } }, risk: { recommendation: 'NONE' },
+        lineItems: { nodes: [{ id: gid('LineItem', n), title: 'Tabla', variantTitle: 'S', sku: 'T-S', quantity: 1, currentQuantity: 1, unfulfilledQuantity: 1, originalUnitPriceSet: { shopMoney: { amount: '40.0' } }, discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: '40.0' } }, discountedTotalSet: { shopMoney: { amount: '40.0' } }, image: null, product: { legacyResourceId: '900' } }] },
+        fulfillmentOrders: { nodes: [{ id: gid('FulfillmentOrder', n), status: 'OPEN', fulfillBy: null, assignedLocation: { name: 'Shop location' }, deliveryMethod: { methodType: 'SHIPPING' }, supportedActions: [{ action: 'CREATE_FULFILLMENT' }], lineItems: { nodes: [{ remainingQuantity: 1, totalQuantity: 1, lineItem: { id: gid('LineItem', n) } }] } }] },
+        fulfillments: [] as Record<string, any>[],
+        events: { nodes: [{ id: gid('BasicEvent', n), createdAt: new Date().toISOString(), message: 'Ana created this order for Ana Pérez from draft order <a href="x">#D1</a>.' }, { id: gid('BasicEvent', n + 1), createdAt: new Date().toISOString(), message: 'Unknown event Order#x' }] },
+      });
+      const remoteOrders = [remoteOrder(5001, '#1001', 'PENDING')];
+      const drafts: Record<string, any>[] = [];
+      const deletedDrafts: string[] = [];
+      // Estado de cada borrador (por número): completado con su pedido, o borrado.
+      const draftState: Record<number, { status: string; order: { legacyResourceId: string; name: string } | null; updatedAt?: string }> = {};
+      const draftNode = (n: number) => {
+        const i = drafts[n - 1]!;
+        const st = draftState[n] ?? { status: 'OPEN', order: null };
+        const lines = (i.lineItems as Record<string, any>[]).map((l) => ({
+          title: l.title ?? 'Tabla', variantTitle: null, sku: null, quantity: l.quantity, custom: !l.variantId, taxable: l.taxable ?? true, requiresShipping: l.requiresShipping ?? true, weight: null,
+          appliedDiscount: null, priceOverride: l.priceOverride ? { amount: l.priceOverride.amount } : null,
+          variant: l.variantId ? { id: l.variantId, inventoryQuantity: 3, inventoryItem: { tracked: true }, product: { title: 'Tabla', hasOnlyDefaultVariant: true } } : null,
+          originalUnitPriceSet: { presentmentMoney: { amount: l.variantId ? '40' : l.originalUnitPriceWithCurrency.amount } }, image: null,
+        }));
+        const total = lines.reduce((a, l) => a + Number(l.originalUnitPriceSet.presentmentMoney.amount) * l.quantity, 0) + Number(i.shippingLine?.priceWithCurrency.amount ?? 0);
+        const customerId = i.purchasingEntity?.customerId;
+        return {
+          id: gid('DraftOrder', n), legacyResourceId: String(n), name: `#D${n}`, createdAt: '2026-12-01T10:00:00Z', updatedAt: st.updatedAt ?? `2026-12-01T10:${String(n).padStart(2, '0')}:00Z`,
+          status: st.status, poNumber: null, note2: i.note || null, tags: i.tags ?? [], invoiceSentAt: null, presentmentCurrencyCode: i.presentmentCurrencyCode,
+          customer: customerId ? { id: customerId, displayName: 'Ana Pérez', numberOfOrders: '2', defaultEmailAddress: { emailAddress: 'ana@example.com' }, defaultPhoneNumber: null, defaultAddress: { formatted: ['Av. Larco 1'] } } : null,
+          purchasingEntity: {}, shippingAddress: null, order: st.order,
+          totalPriceSet: { presentmentMoney: { amount: String(total), currencyCode: i.presentmentCurrencyCode } },
+          appliedDiscount: i.appliedDiscount ? { valueType: i.appliedDiscount.valueType, value: i.appliedDiscount.value, title: i.appliedDiscount.title ?? null, description: i.appliedDiscount.description ?? '' } : null,
+          shippingLine: i.shippingLine ? { title: i.shippingLine.title, originalPriceSet: { presentmentMoney: { amount: i.shippingLine.priceWithCurrency.amount } } } : null,
+          lineItems: { nodes: lines },
+        };
+      };
+      const draftNumber = (id: string) => Number(id.split('/').pop());
+      const liveDraft = (n: number) => n >= 1 && n <= drafts.length && !deletedDrafts.includes(gid('DraftOrder', n));
       const discountNodes: DNode[] = [];
       const reportQueries: string[] = [];
       const realFetch = globalThis.fetch;
@@ -1239,6 +1283,123 @@ describe('API (e2e)', () => {
         }
         if (name === 'DiscountLookupProducts') {
           return json({ data: { products: { nodes: [{ id: gid('Product', 900), title: 'Tabla', featuredMedia: null, variantsCount: { count: 2 }, variants: { nodes: [{ id: gid('ProductVariant', 901), title: 'S' }, { id: gid('ProductVariant', 902), title: 'M' }] } }] } } });
+        }
+        // Pedidos: viven en Shopify; el ERP los lee y guarda cada cambio allí.
+        const orderById = (id: string) => remoteOrders.find((o) => o.id === id);
+        if (name === 'OrdersList') {
+          const q: string = variables.query ?? '';
+          const found = remoteOrders.filter(
+            (o) => (!q.includes('status:closed') || o.closed) && (!q.includes('status:open') || !o.closed) && (!/\(([^():]+)\)$/.test(q) || o.customer?.displayName.toLowerCase().includes(/\(([^():]+)\)$/.exec(q)![1]!.toLowerCase())),
+          );
+          return json({ data: { orders: page(found.slice(0, variables.first)), ordersCount: { count: found.length } } });
+        }
+        if (name === 'OrderDetail') return json({ data: { order: orderById(variables.id) ?? null } });
+        if (name === 'OrderNeighbors') return json({ data: { newer: { nodes: [] }, older: { nodes: [] } } });
+        if (name === 'OrdersFulfillTime') return json({ data: { orders: { nodes: remoteOrders.map((o) => ({ createdAt: o.createdAt, fulfillments: o.fulfillments.map((f) => ({ createdAt: f.createdAt })) })) } } });
+        if (name === 'OrdersShopifyql') {
+          const rows = variables.query.startsWith('FROM sales')
+            ? [{ hour: '2026-12-18T05:00:00Z', orders: '1', quantity_ordered: '2', sales_reversals: '0', orders__totals: '1', quantity_ordered__totals: '2', sales_reversals__totals: '0' }]
+            : [{ hour: '2026-12-18T05:00:00Z', orders_fulfilled: '0', orders_delivered: '0', orders_fulfilled__totals: '0', orders_delivered__totals: '0' }];
+          return json({ data: { shopifyqlQuery: { tableData: { rows }, parseErrors: [] } } });
+        }
+        if (name === 'OrderUpdate') {
+          const o = orderById(variables.input.id)!;
+          if (variables.input.email === 'rechazado@example.com') return json({ data: { result: { userErrors: [{ field: ['email'], message: 'Email is invalid' }] } } });
+          Object.assign(o, { note: variables.input.note ?? o.note, tags: variables.input.tags ?? o.tags });
+          return ok('result', {});
+        }
+        if (name === 'OrderMarkAsPaid') {
+          const o = orderById(variables.input.id)!;
+          if (o.displayFinancialStatus === 'PAID') return json({ data: { result: { userErrors: [{ field: ['id'], message: 'Order has already been paid' }] } } });
+          Object.assign(o, { displayFinancialStatus: 'PAID', canMarkAsPaid: false });
+          return ok('result', {});
+        }
+        if (name === 'OrderClose' || name === 'OrderOpen') {
+          orderById(variables.input.id)!.closed = name === 'OrderClose';
+          return ok('result', {});
+        }
+        if (name === 'OrderFulfill') {
+          const foId = variables.fulfillment.lineItemsByFulfillmentOrder[0].fulfillmentOrderId;
+          const o = remoteOrders.find((x) => x.fulfillmentOrders.nodes.some((f) => f.id === foId))!;
+          const fo = o.fulfillmentOrders.nodes.find((f) => f.id === foId)!;
+          fo.status = 'CLOSED';
+          fo.lineItems.nodes.forEach((l) => (l.remainingQuantity = 0));
+          o.lineItems.nodes.forEach((l) => (l.unfulfilledQuantity = 0));
+          o.displayFulfillmentStatus = 'FULFILLED';
+          o.fulfillments.push({
+            id: gid('Fulfillment', ++seq), name: `${o.name}-F1`, status: 'SUCCESS', displayStatus: 'MARKED_AS_FULFILLED', createdAt: later(), location: { name: 'Shop location' },
+            trackingInfo: variables.fulfillment.trackingInfo ? [{ company: null, url: null, ...variables.fulfillment.trackingInfo }] : [],
+            fulfillmentLineItems: { nodes: [{ quantity: 1, lineItem: { id: o.lineItems.nodes[0]!.id } }] },
+          });
+          return ok('result', {});
+        }
+        if (name === 'OrderCancel') {
+          const o = orderById(variables.orderId)!;
+          Object.assign(o, { cancelledAt: later(), cancelReason: variables.reason, closed: true });
+          return json({ data: { result: { job: { id: gid('Job', 1), done: false }, userErrors: [] } } });
+        }
+        if (name === 'OrderLookupProducts') {
+          return json({ data: { shop: { enabledPresentmentCurrencies: ['PEN', 'USD'] }, products: { nodes: [{ id: gid('Product', 900), title: 'Tabla', status: 'ACTIVE', featuredMedia: null, variants: { nodes: [{ id: gid('ProductVariant', 901), title: 'S', sku: 'T-S', price: '40.00', inventoryQuantity: 3, inventoryItem: { tracked: true }, image: null }] } }] } } });
+        }
+        if (name === 'OrderLookupCustomers') {
+          return json({ data: { shop: { enabledPresentmentCurrencies: ['PEN'] }, customers: { nodes: [{ id: gid('Customer', 800), displayName: 'Ana Pérez', numberOfOrders: '2', defaultEmailAddress: { emailAddress: 'ana@example.com' }, defaultPhoneNumber: null, defaultAddress: { formatted: ['Av. Larco 1', 'Lima', 'Perú'] } }] } } });
+        }
+        if (name === 'PaymentTermsTemplates') {
+          return json({ data: { paymentTermsTemplates: [{ id: gid('PaymentTermsTemplate', 1), paymentTermsType: 'RECEIPT', dueInDays: null }, { id: gid('PaymentTermsTemplate', 4), paymentTermsType: 'NET', dueInDays: 30 }] } });
+        }
+        if (name === 'DraftOrderCalculate' || name === 'DraftOrderCreate') {
+          const i = variables.input;
+          const lines = (i.lineItems as Record<string, any>[]).map((l) => ({ quantity: l.quantity, price: l.variantId ? 40 : Number(l.originalUnitPriceWithCurrency.amount), title: l.title ?? 'Tabla', custom: !l.variantId }));
+          if (name === 'DraftOrderCreate') {
+            drafts.push(i);
+            return ok('result', { draftOrder: { id: gid('DraftOrder', drafts.length), name: `#D${drafts.length}` } });
+          }
+          const m = (n: number) => ({ presentmentMoney: { amount: String(n) } });
+          const subtotal = lines.reduce((a, l) => a + l.price * l.quantity, 0);
+          const shipping = Number(i.shippingLine?.priceWithCurrency.amount ?? 0);
+          return ok('result', {
+            calculatedDraftOrder: {
+              presentmentCurrencyCode: i.presentmentCurrencyCode, taxesIncluded: false, totalQuantityOfLineItems: lines.reduce((a, l) => a + l.quantity, 0),
+              lineItems: lines.map((l) => ({ title: l.title, variantTitle: l.custom ? null : 'S', sku: null, quantity: l.quantity, custom: l.custom, image: null, originalUnitPriceSet: m(l.price), discountedTotalSet: m(l.price * l.quantity) })),
+              lineItemsSubtotalPrice: m(subtotal), totalDiscountsSet: m(0), totalShippingPriceSet: m(shipping), totalTaxSet: m(0), totalPriceSet: m(subtotal + shipping), warnings: [], alerts: [],
+            },
+          });
+        }
+        if (name === 'DraftOrderComplete') {
+          const n = draftNumber(variables.id);
+          const draft = drafts[n - 1]!;
+          if (draft.note === 'FALLA') return json({ data: { result: { draftOrder: null, userErrors: [{ field: null, message: 'Not enough inventory for Tabla' }] } } });
+          const o = remoteOrder(++seq, `#${1000 + remoteOrders.length + 1}`, draft.paymentTerms ? 'PENDING' : 'PAID');
+          remoteOrders.unshift(o);
+          draftState[n] = { status: 'COMPLETED', order: { legacyResourceId: o.legacyResourceId, name: o.name }, updatedAt: '2026-12-02T10:00:00Z' };
+          return ok('result', { draftOrder: { order: { legacyResourceId: o.legacyResourceId, name: o.name } } });
+        }
+        if (name === 'DraftOrderDelete') {
+          deletedDrafts.push(variables.input.id);
+          return ok('result', {});
+        }
+        if (name === 'DraftOrderUpdate') {
+          const n = draftNumber(variables.id);
+          if (!liveDraft(n)) return json({ data: { result: { draftOrder: null, userErrors: [{ field: ['id'], message: 'Draft order does not exist' }] } } });
+          const prev = drafts[n - 1]!;
+          // Lo que no se manda no cambia (como en Shopify).
+          drafts[n - 1] = { ...prev, ...variables.input };
+          return ok('result', { draftOrder: { id: variables.id } });
+        }
+        if (name === 'DraftOrderDetail') {
+          const n = draftNumber(variables.id);
+          return json({ data: { draftOrder: liveDraft(n) ? draftNode(n) : null } });
+        }
+        if (name === 'DraftOrdersList') {
+          const q: string = variables.query ?? '';
+          const status = /status:(\w+)/.exec(q)?.[1]?.toUpperCase();
+          const found = drafts
+            .map((_, i) => i + 1)
+            .filter(liveDraft)
+            .map(draftNode)
+            .filter((d) => !status || d.status === status)
+            .reverse();
+          return json({ data: { draftOrders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: found }, draftOrdersCount: { count: found.length } } });
         }
         // Informes: ShopifyQL con columnas (nombres de Shopify) y filas de texto; un FROM desconocido es un error de ShopifyQL.
         if (name === 'ReportShopifyql') {
@@ -1555,6 +1716,136 @@ describe('API (e2e)', () => {
         await a.agent.get(`${t}/discounts/${discount1.id}`).expect(404);
         await a.agent.get(`${t}/discounts/no-existe`).expect(404);
         await a.agent.get(`${t}/discounts/999999-c1`).expect(404);
+
+        // Pedidos: lista con pestañas, indicadores de hoy, detalle, cambios (nota, pago, preparación, archivo, cancelación) y crear.
+        const o1 = `${shop.id}-5001`;
+        const orderList = (await a.agent.get(`${t}/orders`).expect(200)).body;
+        expect(orderList).toMatchObject({ total: 1, items: [{ id: o1, name: '#1001', customer: 'Ana Pérez', channel: 'Pedidos preliminares', total: { amount: 40, currency: 'PEN' }, financialStatus: 'PENDING' }], missingScope: [], failed: [] });
+        expect((await a.agent.get(`${t}/orders?tab=archived`).expect(200)).body.total).toBe(0);
+        expect((await a.agent.get(`${t}/orders?q=nadie`).expect(200)).body.total).toBe(0);
+        expect((await a.agent.get(`${t}/orders?tab=x&q=ana`).expect(200)).body.total).toBe(1);
+        await a.agent.get(`${t}/orders?shop=no-existe`).expect(404);
+        const orderMetrics = (await a.agent.get(`${t}/orders/metrics`).expect(200)).body;
+        expect(orderMetrics.metrics.map((m: { key: string; value: number | null }) => [m.key, m.value])).toEqual([
+          ['orders', 1], ['items', 2], ['reversals', 0], ['fulfilled', 0], ['delivered', 0], ['fulfillTime', null],
+        ]);
+        const csv = (await a.agent.get(`${t}/orders/export`).expect(200).expect('Content-Type', /text\/csv/)).text;
+        expect(csv).toContain('"#1001"');
+
+        const order = (await a.agent.get(`${t}/orders/${o1}`).expect(200)).body;
+        expect(order).toMatchObject({
+          name: '#1001', shop: { id: shop.id, currency: 'PEN' }, customer: { name: 'Ana Pérez', ordersCount: 2 }, canMarkAsPaid: true,
+          payment: { total: 40, paid: 0, outstanding: 40 }, fulfillmentOrders: [{ canFulfill: true, location: 'Shop location' }],
+          events: [{ text: 'Ana creó este pedido para Ana Pérez a partir del pedido preliminar #D1.' }],
+        });
+        await a.agent.get(`${t}/orders/no-existe`).expect(404);
+        await a.agent.get(`${t}/orders/999999-1`).expect(404);
+        await a.agent.get(`${t}/orders/${shop.id}-1`).expect(404);
+
+        const noted = (await a.agent.put(`${t}/orders/${o1}`).send({ note: 'Entregar por la tarde', tags: ['vip'] }).expect(200)).body;
+        expect(noted).toMatchObject({ note: 'Entregar por la tarde', tags: ['vip'] });
+        expect((await a.agent.put(`${t}/orders/${o1}`).send({ email: 'rechazado@example.com' }).expect(400)).body.message).toBe('El correo electrónico no es válido.');
+        await a.agent.put(`${t}/orders/${o1}`).send({ tags: [''] }).expect(400);
+        expect((await a.agent.post(`${t}/orders/${o1}/mark-paid`).expect(200)).body).toMatchObject({ financialStatus: 'PAID', canMarkAsPaid: false });
+        expect((await a.agent.post(`${t}/orders/${o1}/mark-paid`).expect(400)).body.message).toBe('Este pedido ya está pagado.');
+        await a.agent.post(`${t}/orders/${o1}/fulfill`).send({ fulfillmentOrderId: 'gid://shopify/FulfillmentOrder/1' }).expect(400);
+        const fulfilled = (await a.agent.post(`${t}/orders/${o1}/fulfill`).send({ fulfillmentOrderId: order.fulfillmentOrders[0].id, tracking: { company: 'Olva', number: 'OV123' } }).expect(200)).body;
+        expect(fulfilled).toMatchObject({ fulfillmentStatus: 'FULFILLED', fulfillmentOrders: [], fulfillments: [{ name: '#1001-F1', tracking: [{ company: 'Olva', number: 'OV123' }] }] });
+        expect(mutations.find((m) => m.name === 'OrderFulfill')!.variables.fulfillment).toMatchObject({ notifyCustomer: false, trackingInfo: { company: 'Olva', number: 'OV123' } });
+        expect((await a.agent.post(`${t}/orders/${o1}/archive`).send({ archived: true }).expect(200)).body.closed).toBe(true);
+        expect((await a.agent.get(`${t}/orders?tab=archived`).expect(200)).body.total).toBe(1);
+        expect((await a.agent.post(`${t}/orders/${o1}/archive`).send({ archived: false }).expect(200)).body.closed).toBe(false);
+        await a.agent.post(`${t}/orders/${o1}/cancel`).send({ reason: 'NADA' }).expect(400);
+        const cancelled = (await a.agent.post(`${t}/orders/${o1}/cancel`).send({ reason: 'CUSTOMER', refund: false }).expect(200)).body;
+        expect(cancelled).toMatchObject({ cancelReason: 'CUSTOMER', closed: true });
+        expect(cancelled.cancelledAt).not.toBeNull();
+        expect(mutations.find((m) => m.name === 'OrderCancel')!.variables).toMatchObject({ reason: 'CUSTOMER', restock: true, notifyCustomer: true, refundMethod: null });
+
+        // Crear: buscar productos y clientes, calcular en Shopify y completar el borrador (pagado o con pago pendiente).
+        const lookup = (await a.agent.get(`${t}/orders/lookup?shopId=${shop.id}&kind=products&q=tab`).expect(200)).body;
+        expect(lookup).toMatchObject({ currency: 'PEN', currencies: ['PEN', 'USD'], products: [{ title: 'Tabla', variants: [{ id: 'gid://shopify/ProductVariant/901', price: 40, available: 3 }] }], customers: [] });
+        expect((await a.agent.get(`${t}/orders/lookup?shopId=${shop.id}&kind=customers&q=ana`).expect(200)).body.customers).toEqual([
+          { id: 'gid://shopify/Customer/800', name: 'Ana Pérez', email: 'ana@example.com', phone: null, ordersCount: 2, address: ['Av. Larco 1', 'Lima', 'Perú'] },
+        ]);
+        const draft = {
+          lineItems: [
+            { kind: 'variant', variantId: 'gid://shopify/ProductVariant/901', quantity: 2 },
+            { kind: 'custom', title: 'Envoltura', price: 5, quantity: 1 },
+          ],
+          customerId: 'gid://shopify/Customer/800',
+          shipping: { title: 'Olva', price: 10 },
+        };
+        const calc = (await a.agent.post(`${t}/orders/calculate`).send({ shopId: shop.id, draft }).expect(200)).body;
+        expect(calc).toMatchObject({ currency: 'PEN', itemsCount: 3, subtotal: 85, shipping: 10, total: 95 });
+        expect((await a.agent.post(`${t}/orders/calculate`).send({ shopId: shop.id, draft: { lineItems: [] } }).expect(200)).body).toMatchObject({ total: 0, currency: 'PEN' });
+        await a.agent.post(`${t}/orders/calculate`).send({ shopId: shop.id, draft: { lineItems: [{ kind: 'custom', title: '', price: 1, quantity: 1 }] } }).expect(400);
+        await a.agent.post(`${t}/orders`).send({ shopId: shop.id, draft: { lineItems: [] }, payment: { kind: 'paid' } }).expect(400);
+        const paidOrder = (await a.agent.post(`${t}/orders`).send({ shopId: shop.id, draft, payment: { kind: 'paid' } }).expect(201)).body;
+        expect(paidOrder).toEqual({ id: expect.stringMatching(new RegExp(`^${shop.id}-\\d+$`)), name: '#1002' });
+        expect(drafts.at(-1)).toMatchObject({ purchasingEntity: { customerId: 'gid://shopify/Customer/800' }, presentmentCurrencyCode: 'PEN', shippingLine: { title: 'Olva' } });
+        expect(drafts.at(-1)!.paymentTerms).toBeUndefined();
+        expect((await a.agent.get(`${t}/orders/${paidOrder.id}`).expect(200)).body.financialStatus).toBe('PAID');
+        const pendingOrder = (await a.agent.post(`${t}/orders`).send({ shopId: shop.id, draft, payment: { kind: 'pending', terms: 'NET_30' } }).expect(201)).body;
+        expect(drafts.at(-1)!.paymentTerms).toMatchObject({ paymentTermsTemplateId: 'gid://shopify/PaymentTermsTemplate/4', paymentSchedules: [{ issuedAt: expect.any(String) }] });
+        expect((await a.agent.get(`${t}/orders/${pendingOrder.id}`).expect(200)).body.financialStatus).toBe('PENDING');
+        await a.agent.post(`${t}/orders`).send({ shopId: shop.id, draft, payment: { kind: 'pending', terms: 'NET_90' } }).expect(400);
+        // Si Shopify no completa el borrador, se borra (no queda suelto) y el error llega en español.
+        const failedCreate = (await a.agent.post(`${t}/orders`).send({ shopId: shop.id, draft: { ...draft, note: 'FALLA' }, payment: { kind: 'paid' } }).expect(400)).body;
+        expect(failedCreate.message).toBe('No hay suficiente inventario de uno de los productos.');
+        expect(deletedDrafts).toEqual([`gid://shopify/DraftOrder/${drafts.length}`]);
+        expect((await a.agent.get(`${t}/orders`).expect(200)).body.total).toBe(3);
+
+        // Borradores: los dos completados al crear (el que falló se borró), guardar uno nuevo, editarlo, completarlo y borrar otro.
+        const draftList = (await a.agent.get(`${t}/orders/drafts`).expect(200)).body;
+        expect(draftList).toMatchObject({ total: 2, missingScope: [], failed: [] });
+        expect(draftList.items[0]).toMatchObject({ name: '#D2', status: 'COMPLETED', customer: 'Ana Pérez', orderId: pendingOrder.id, total: { amount: 95, currency: 'PEN' } });
+        await a.agent.post(`${t}/orders/drafts`).send({ shopId: shop.id, draft: { lineItems: [] } }).expect(400);
+        const saved = (await a.agent.post(`${t}/orders/drafts`).send({ shopId: shop.id, draft: { ...draft, note: 'Llamar antes', tags: ['erp'] } }).expect(201)).body;
+        expect(saved).toEqual({ id: `${shop.id}-${drafts.length}`, name: `#D${drafts.length}` });
+        expect(mutations.filter((m) => m.name === 'DraftOrderComplete')).toHaveLength(3);
+        const open = (await a.agent.get(`${t}/orders/drafts/${saved.id}`).expect(200)).body;
+        expect(open).toMatchObject({
+          name: saved.name,
+          status: 'OPEN',
+          order: null,
+          customer: { id: 'gid://shopify/Customer/800', name: 'Ana Pérez', address: ['Av. Larco 1'] },
+          lines: [
+            { kind: 'variant', variantId: 'gid://shopify/ProductVariant/901', productTitle: 'Tabla', variantTitle: null, price: 40, quantity: 2, available: 3 },
+            { kind: 'custom', title: 'Envoltura', price: 5, quantity: 1 },
+          ],
+          note: 'Llamar antes',
+          tags: ['erp'],
+          shipping: { title: 'Olva', price: 10 },
+          currency: null,
+        });
+        expect((await a.agent.get(`${t}/orders/drafts?tab=open`).expect(200)).body.items.map((d: { name: string }) => d.name)).toEqual([saved.name]);
+        expect((await a.agent.get(`${t}/orders/drafts?tab=completed`).expect(200)).body.total).toBe(2);
+        const draftsCsv = (await a.agent.get(`${t}/orders/drafts/export`).expect(200)).text;
+        expect(draftsCsv).toContain(`"${saved.name}","","2026-12-01T10:0${drafts.length}:00Z","Ana Pérez","","Abierto","95","PEN"`);
+        await a.agent.get(`${t}/orders/drafts/${shop.id}-999`).expect(404);
+        await a.agent.get(`${t}/orders/drafts/nada`).expect(404);
+        // Guardar: sin la nota, el descuento ni el envío (se borran en Shopify), el cliente no se toca si no cambió.
+        const editedDraft = (await a.agent.put(`${t}/orders/drafts/${saved.id}`).send({ draft: { ...draft, shipping: null, lineItems: [{ kind: 'variant', variantId: 'gid://shopify/ProductVariant/901', quantity: 1 }] } }).expect(200)).body;
+        expect(editedDraft).toMatchObject({ note: '', shipping: null, tags: [], lines: [{ kind: 'variant', quantity: 1 }], customer: { name: 'Ana Pérez' } });
+        const update = mutations.filter((m) => m.name === 'DraftOrderUpdate').at(-1)!.variables.input as Record<string, unknown>;
+        expect(update).toMatchObject({ note: '', shippingLine: null, appliedDiscount: null });
+        expect(update).not.toHaveProperty('purchasingEntity');
+        await a.agent.put(`${t}/orders/drafts/${saved.id}`).send({ draft: { ...draft, lineItems: [] } }).expect(400);
+        // Crear el pedido desde el borrador con el pago pendiente.
+        const fromDraft = (await a.agent.post(`${t}/orders/drafts/${saved.id}/complete`).send({ draft: { ...draft, customerId: null }, payment: { kind: 'pending', terms: 'RECEIPT' } }).expect(200)).body;
+        expect(fromDraft).toEqual({ id: expect.stringMatching(new RegExp(`^${shop.id}-\\d+$`)), name: '#1004' });
+        expect(mutations.filter((m) => m.name === 'DraftOrderUpdate').at(-1)!.variables.input).toMatchObject({ purchasingEntity: null, paymentTerms: { paymentTermsTemplateId: 'gid://shopify/PaymentTermsTemplate/1' } });
+        expect((await a.agent.get(`${t}/orders/${fromDraft.id}`).expect(200)).body.financialStatus).toBe('PENDING');
+        expect((await a.agent.get(`${t}/orders/drafts/${saved.id}`).expect(200)).body).toMatchObject({ status: 'COMPLETED', order: { id: fromDraft.id, name: '#1004' } });
+        const done = (await a.agent.put(`${t}/orders/drafts/${saved.id}`).send({ draft }).expect(400)).body;
+        expect(done.message).toBe('Este borrador ya se convirtió en el pedido #1004.');
+        await a.agent.delete(`${t}/orders/drafts/${saved.id}`).expect(400);
+        // Borrar un borrador abierto.
+        const other = (await a.agent.post(`${t}/orders/drafts`).send({ shopId: shop.id, draft }).expect(201)).body;
+        await a.agent.delete(`${t}/orders/drafts/${other.id}`).expect(204);
+        await a.agent.get(`${t}/orders/drafts/${other.id}`).expect(404);
+        expect((await a.agent.get(`${t}/orders/drafts`).expect(200)).body.total).toBe(3);
+        expect((await a.agent.get(`${t}/orders`).expect(200)).body.total).toBe(4);
 
         // Importar: trae los clientes con su dirección y suscripción.
         const imported = (await a.agent.post(`${t}/shops/${shop.id}/shopify/import`).expect(200)).body;
