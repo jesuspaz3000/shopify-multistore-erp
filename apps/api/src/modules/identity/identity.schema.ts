@@ -32,6 +32,10 @@ export const users = pgTable('users', {
   passwordHash: varchar({ length: 255 }), // argon2id. NULL si solo entra con Google
   firstName: varchar({ length: 100 }).notNull(),
   lastName: varchar({ length: 100 }).notNull(),
+  phone: varchar({ length: 50 }),
+  jobTitle: varchar({ length: 100 }), // cargo (ej. "Encargado de almacén")
+  avatarKey: varchar({ length: 255 }), // foto de perfil en el almacenamiento de archivos (avatars/{userId}/...)
+  avatarUpdatedAt: tsz(),
   isSuperuser: boolean().notNull().default(false),
   status: varchar({ length: 20 }).notNull().default('active'), // active | invited | suspended
   emailVerifiedAt: tsz(),

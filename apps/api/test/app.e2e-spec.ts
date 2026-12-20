@@ -117,6 +117,73 @@ describe('API (e2e)', () => {
     await agent.get('/auth/me').expect(401);
   });
 
+  it('mi perfil: editar datos, foto, contraseña y sesiones (solo la propia cuenta)', async () => {
+    const email = `e2e-perfil-${Date.now()}@example.com`;
+    createdEmails.push(email);
+    const register = { companyName: 'Empresa Perfil', firstName: 'Ana', lastName: 'Prueba', email, password: 'clave-segura-123' };
+    const a = request.agent(app.getHttpServer());
+    await a.post('/auth/register').set('X-Forwarded-For', nextIp()).set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0) Chrome/140.0 Safari/537.36').send(register).expect(201);
+    // Segunda sesión del mismo usuario (otro navegador).
+    const other = request.agent(app.getHttpServer());
+    await other.post('/auth/login').set('X-Forwarded-For', nextIp()).set('User-Agent', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Safari/604.1').send({ email, password: register.password }).expect(200);
+
+    const profile = (await a.get('/account').expect(200)).body;
+    expect(profile).toMatchObject({ email, firstName: 'Ana', lastName: 'Prueba', phone: null, jobTitle: null, avatarUrl: null, hasPassword: true, google: null });
+
+    // Editar: textos vacíos quedan en null; nombre obligatorio.
+    const edited = (await a.patch('/account').send({ firstName: ' Ana María ', lastName: 'Prueba', phone: '+51 999 888 777', jobTitle: 'Gerente' }).expect(200)).body;
+    expect(edited).toMatchObject({ firstName: 'Ana María', phone: '+51 999 888 777', jobTitle: 'Gerente' });
+    await a.patch('/account').send({ firstName: '', lastName: 'Prueba' }).expect(400);
+    expect((await a.patch('/account').send({ firstName: 'Ana María', lastName: 'Prueba', phone: '' }).expect(200)).body).toMatchObject({ phone: null, jobTitle: null });
+    expect((await a.get('/auth/me').expect(200)).body.user).toMatchObject({ firstName: 'Ana María', avatarUrl: null, jobTitle: null });
+
+    // Foto: se verifica el tipo real; se sirve solo a su dueño y cambia de URL con cada foto.
+    const png = Buffer.alloc(64);
+    Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').copy(png);
+    png.writeUInt32BE(200, 16);
+    png.writeUInt32BE(200, 20);
+    await a.put('/account/avatar').attach('file', Buffer.from('<svg/>'), 'x.svg').expect(415);
+    const withPhoto = (await a.put('/account/avatar').attach('file', png, 'yo.png').expect(200)).body;
+    expect(withPhoto.avatarUrl).toMatch(/^\/account\/avatar\?v=\d+$/);
+    const served = await a.get(withPhoto.avatarUrl).expect(200);
+    expect(served.headers['content-type']).toBe('image/png');
+    expect((await a.get('/auth/me').expect(200)).body.user.avatarUrl).toBe(withPhoto.avatarUrl);
+    expect((await a.delete('/account/avatar').expect(200)).body.avatarUrl).toBeNull();
+    await a.get('/account/avatar').expect(404);
+
+    // Sesiones: la actual primero, con su navegador; cerrar otra.
+    const sessions = (await a.get('/account/sessions').expect(200)).body;
+    expect(sessions.map((x: { current: boolean; device: string }) => [x.current, x.device])).toEqual([
+      [true, 'Chrome en Windows'],
+      [false, 'Safari en iPhone'],
+    ]);
+    await a.delete(`/account/sessions/${sessions[0].id}`).expect(400); // la actual se cierra con "Cerrar sesión"
+    await a.delete('/account/sessions/no-es-uuid').expect(400);
+    await a.delete(`/account/sessions/${sessions[1].id}`).expect(204);
+    await other.get('/auth/me').expect(401);
+    await a.delete(`/account/sessions/${sessions[1].id}`).expect(404);
+
+    // Contraseña: pide la actual, debe ser distinta y cierra las demás sesiones.
+    const third = request.agent(app.getHttpServer());
+    await third.post('/auth/login').set('X-Forwarded-For', nextIp()).send({ email, password: register.password }).expect(200);
+    await a.put('/account/password').send({ newPassword: 'otra-clave-segura-1' }).expect(400);
+    expect((await a.put('/account/password').send({ currentPassword: 'mala-clave-1234', newPassword: 'otra-clave-segura-1' }).expect(400)).body.message).toBe('La contraseña actual no es correcta');
+    await a.put('/account/password').send({ currentPassword: register.password, newPassword: 'corta' }).expect(400);
+    await a.put('/account/password').send({ currentPassword: register.password, newPassword: register.password }).expect(400);
+    expect((await a.put('/account/password').send({ currentPassword: register.password, newPassword: 'otra-clave-segura-1' }).expect(200)).body).toEqual({ revoked: 1 });
+    await third.get('/auth/me').expect(401);
+    await a.get('/auth/me').expect(200); // la sesión que la cambió sigue abierta
+    await request(app.getHttpServer()).post('/auth/login').set('X-Forwarded-For', nextIp()).send({ email, password: 'otra-clave-segura-1' }).expect(200);
+    expect((await a.post('/account/sessions/revoke-others').expect(200)).body).toEqual({ revoked: 1 });
+
+    const actions = (await app.get<Database>(DB).select().from(auditLogs).where(eq(auditLogs.entityId, profile.id)).orderBy(auditLogs.id))
+      .filter((x) => x.entityType === 'User')
+      .map((x) => x.action);
+    expect(actions).toEqual(expect.arrayContaining(['PROFILE_UPDATE', 'AVATAR_UPDATE', 'AVATAR_REMOVE', 'SESSION_REVOKE', 'PASSWORD_CHANGE', 'SESSION_REVOKE_OTHERS']));
+    // Sin sesión: 401.
+    await request(app.getHttpServer()).get('/account').expect(401);
+  });
+
   describe('tiendas (/tenants/:tenant/shops)', () => {
     async function registerCompany(companyName: string) {
       const agent = request.agent(app.getHttpServer());

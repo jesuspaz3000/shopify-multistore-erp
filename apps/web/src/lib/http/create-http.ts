@@ -58,6 +58,6 @@ export function createHttp(instance: AxiosInstance) {
       }
     },
     /** Subida de archivos (multipart): más tiempo que una petición normal (imágenes de hasta 20 MB). */
-    upload: <T>(url: string, form: FormData) => request<T>({ method: 'POST', url, data: form, timeout: 120_000 }),
+    upload: <T>(url: string, form: FormData, method: 'POST' | 'PUT' = 'POST') => request<T>({ method, url, data: form, timeout: 120_000 }),
   };
 }

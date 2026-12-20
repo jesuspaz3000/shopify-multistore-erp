@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { DatabaseModule } from '../../shared/database/database.module.js';
+import { StorageModule } from '../../shared/storage/storage.module.js';
+import { AccountController } from './account/account.controller.js';
+import { AccountService } from './account/account.service.js';
 import { AuditModule } from '../audit/audit.module.js';
 import { AuthController } from './auth/auth.controller.js';
 import { AuthService } from './auth/auth.service.js';
@@ -22,13 +25,14 @@ import { TenantGuard } from './tenancy/tenant.guard.js';
 import { TenantProvisioningService } from './tenant-provisioning.service.js';
 
 @Module({
-  imports: [DatabaseModule, AuditModule],
-  controllers: [AuthController, MembersController, RolesController, InvitationsController, PublicInvitationsController],
+  imports: [DatabaseModule, AuditModule, StorageModule],
+  controllers: [AuthController, AccountController, MembersController, RolesController, InvitationsController, PublicInvitationsController],
   providers: [
     IdentityRepository,
     PasswordService,
     SessionsService,
     AuthService,
+    AccountService,
     TenantProvisioningService,
     TenantGuard,
     MembersRepository,

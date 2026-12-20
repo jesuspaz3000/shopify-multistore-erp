@@ -228,12 +228,16 @@ export function AppShellSkeleton() {
     <Box sx={{ display: 'flex', minHeight: '100dvh' }} aria-busy="true" aria-label="Cargando">
       <Box
         component="aside"
-        sx={{ width: 248, flexShrink: 0, borderRight: 1, borderColor: 'divider', display: { xs: 'none', md: 'block' }, px: 2.5 }}
+        sx={{ width: 248, flexShrink: 0, borderRight: 1, borderColor: 'divider', display: { xs: 'none', md: 'block' } }}
       >
-        <Box sx={{ height: 64, display: 'flex', alignItems: 'center' }}>
-          <TextSkeleton variant="subtitle1" width={150} />
-        </Box>
-        <Stack spacing={1.75} sx={{ mt: 1 }}>
+        <Stack direction="row" spacing={1.25} sx={{ height: 64, alignItems: 'center', px: 2.25, borderBottom: 1, borderColor: 'divider' }}>
+          <Skeleton variant="rounded" width={36} height={36} sx={{ borderRadius: 2 }} />
+          <Box sx={{ flex: 1 }}>
+            <TextSkeleton variant="subtitle2" width={110} />
+            <TextSkeleton variant="caption" width={80} />
+          </Box>
+        </Stack>
+        <Stack spacing={1.75} sx={{ mt: 2, px: 2.5 }}>
           {Array.from({ length: 10 }, (_, i) => (
             <Stack key={i} direction="row" spacing={2} sx={{ alignItems: 'center' }}>
               <Skeleton variant="circular" width={20} height={20} />
@@ -250,12 +254,32 @@ export function AppShellSkeleton() {
         >
           <Skeleton variant="rounded" width={220} height={40} />
           <Box sx={{ flex: 1 }} />
-          <Skeleton variant="circular" width={36} height={36} />
+          <Skeleton variant="circular" width={40} height={40} />
+          <Skeleton variant="rounded" width={180} height={42} sx={{ borderRadius: 999, display: { xs: 'none', md: 'block' } }} />
         </Stack>
         <Box sx={{ p: 3 }}>
           <HeaderSkeleton title="h5" />
         </Box>
       </Box>
     </Box>
+  );
+}
+
+/** Mi perfil: cabecera con la foto y dos columnas de tarjetas. */
+export function AccountSkeleton() {
+  return (
+    <Stack spacing={3} aria-busy="true" aria-label="Cargando">
+      <Skeleton variant="rounded" height={176} sx={{ borderRadius: 3 }} />
+      <Box sx={{ display: 'grid', gap: 3, gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(0, 1fr)' } }}>
+        <Stack spacing={3}>
+          <Skeleton variant="rounded" height={300} sx={{ borderRadius: 3 }} />
+          <Skeleton variant="rounded" height={260} sx={{ borderRadius: 3 }} />
+        </Stack>
+        <Stack spacing={3}>
+          <Skeleton variant="rounded" height={200} sx={{ borderRadius: 3 }} />
+          <Skeleton variant="rounded" height={180} sx={{ borderRadius: 3 }} />
+        </Stack>
+      </Box>
+    </Stack>
   );
 }

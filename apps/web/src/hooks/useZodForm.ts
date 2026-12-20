@@ -11,7 +11,7 @@ import { ApiError } from '@/lib/http';
 export function useZodForm<TInput extends Record<string, string | undefined>, TOutput>(
   schema: z.ZodType<TOutput, TInput>,
   initial: TInput,
-  onValid: (values: TOutput) => Promise<void>,
+  onValid: (values: TOutput, form: { reset: (next: TInput) => void }) => Promise<void>,
 ) {
   const [values, setValues] = useState<TInput>(initial);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -31,6 +31,14 @@ export function useZodForm<TInput extends Record<string, string | undefined>, TO
       setSubmitting(false);
     };
   }, []);
+
+  /** Tras guardar sin salir de la página: nuevos valores de partida y botón listo otra vez. */
+  const reset = (next: TInput) => {
+    setValues(next);
+    setFieldErrors({});
+    setFormError(null);
+    setSubmitting(false);
+  };
 
   /** Asigna el valor de un campo (para selectores/autocompletar) y limpia su error. */
   const setValue = (name: keyof TInput & string, value: string) => {
@@ -60,7 +68,7 @@ export function useZodForm<TInput extends Record<string, string | undefined>, TO
 
     setSubmitting(true);
     try {
-      await onValid(parsed.data);
+      await onValid(parsed.data, { reset });
     } catch (error) {
       if (error instanceof ApiError) {
         setFieldErrors(error.fieldErrors);
@@ -72,5 +80,5 @@ export function useZodForm<TInput extends Record<string, string | undefined>, TO
     }
   };
 
-  return { values, setField, setValue, fieldErrors, formError, submitting, handleSubmit };
+  return { values, setField, setValue, fieldErrors, formError, submitting, handleSubmit, reset };
 }

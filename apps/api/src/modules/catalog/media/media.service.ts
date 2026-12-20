@@ -5,7 +5,7 @@ import { MEDIA_MAX_BYTES, type MediaDetailResponse, type MediaResponse, type Upd
 import type { Tx } from '../../../shared/database/database.module.js';
 import type { TenantContext } from '../../../shared/http/request-context.js';
 import { MediaStorage } from '../../../shared/storage/media-storage.js';
-import { sniffImage } from './image-sniff.js';
+import { sniffImage } from '../../../shared/storage/image-sniff.js';
 import { MediaRepository, type MediaRow } from './media.repository.js';
 
 /** URL (relativa a la API) desde la que se sirve una imagen de la empresa. */

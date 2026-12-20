@@ -41,6 +41,9 @@ export type SessionUser = {
   emailVerified: boolean;
   /** Administrador de la plataforma (por encima de las empresas). */
   isSuperuser: boolean;
+  /** Ruta (en la API) de la foto de perfil; null = se muestran las iniciales. */
+  avatarUrl: string | null;
+  jobTitle: string | null;
 };
 
 export type TenantMembership = {
@@ -65,3 +68,64 @@ export type MeResponse = {
   user: SessionUser;
   memberships: TenantMembership[];
 };
+
+// ---------- Mi perfil ----------
+
+const optionalText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .max(max, `Máximo ${max} caracteres`)
+    .nullish()
+    .transform((v) => (v ? v : null));
+
+export const updateProfileSchema = z.object({
+  firstName: personNameSchema,
+  lastName: personNameSchema,
+  phone: optionalText(50),
+  jobTitle: optionalText(100),
+});
+export type UpdateProfileInput = z.input<typeof updateProfileSchema>;
+export type UpdateProfileData = z.output<typeof updateProfileSchema>;
+
+/** Sin contraseña (entra solo con Google) no se pide la actual: se crea una. */
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().max(128).optional(),
+  newPassword: passwordSchema,
+});
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+
+/** Foto de perfil: JPG, PNG o WebP de hasta 5 MB. */
+export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+
+export type AccountProfile = {
+  id: number;
+  email: string;
+  firstName: string;
+  lastName: string;
+  phone: string | null;
+  jobTitle: string | null;
+  avatarUrl: string | null;
+  emailVerified: boolean;
+  isSuperuser: boolean;
+  /** Tiene contraseña (si no, entra solo con Google). */
+  hasPassword: boolean;
+  /** Cuenta de Google vinculada (correo). */
+  google: { email: string | null } | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+};
+
+export type AccountSession = {
+  id: string;
+  /** La sesión de este navegador. */
+  current: boolean;
+  authMethod: 'PASSWORD' | 'GOOGLE';
+  /** "Chrome en Windows". */
+  device: string;
+  ipAddress: string | null;
+  createdAt: string;
+  lastSeenAt: string;
+};
+
+export type RevokeSessionsResult = { revoked: number };

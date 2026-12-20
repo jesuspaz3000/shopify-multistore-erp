@@ -15,6 +15,8 @@ export const AUTH_LIMITS = {
   /** Por IP. El bloqueo por cuenta (5 intentos) está en el servicio de login. */
   login: { ttl: MINUTE, limit: 10 },
   register: { ttl: HOUR, limit: 5 },
+  /** Cambiar la contraseña (por IP): frena a quien prueba contraseñas actuales con una sesión robada. */
+  password: { ttl: HOUR, limit: 10 },
 } as const;
 
 @Module({

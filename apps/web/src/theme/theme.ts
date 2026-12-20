@@ -1,17 +1,21 @@
 'use client';
 
 import { createTheme } from '@mui/material/styles';
+import { components } from './components';
+import { darkScheme, lightScheme } from './palette';
+import { typography } from './typography';
 
-// Tema base de MUI v9. Se personaliza (paleta, tipografía, overrides) más adelante
-// en palette.ts / components.ts.
 const theme = createTheme({
   cssVariables: {
     colorSchemeSelector: 'class',
   },
   colorSchemes: {
-    light: true,
-    dark: true,
+    light: lightScheme,
+    dark: darkScheme,
   },
+  shape: { borderRadius: 10 },
+  typography,
+  components,
 });
 
 export default theme;

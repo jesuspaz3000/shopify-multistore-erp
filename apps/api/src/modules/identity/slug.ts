@@ -13,6 +13,7 @@ export const RESERVED_SLUGS = new Set([
   'ready',
   'admin',
   'settings',
+  'account',
   'all',
   '_next',
 ]);

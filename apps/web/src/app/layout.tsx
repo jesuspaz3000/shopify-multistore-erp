@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Roboto } from 'next/font/google';
+import { Inter } from 'next/font/google';
 import { AppRouterCacheProvider } from '@mui/material-nextjs/v16-appRouter';
 import { ThemeProvider } from '@mui/material/styles';
 import CssBaseline from '@mui/material/CssBaseline';
@@ -8,10 +8,11 @@ import theme from '@/theme/theme';
 import AppProviders from '@/components/providers/AppProviders';
 import './globals.css';
 
-const roboto = Roboto({
-  weight: ['300', '400', '500', '700'],
+// Variable (todos los pesos en un archivo); el tema la usa por la variable CSS.
+const inter = Inter({
   subsets: ['latin'],
   display: 'swap',
+  variable: '--font-inter',
 });
 
 export const metadata: Metadata = {
@@ -27,7 +28,7 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
     // suppressHydrationWarning (solo afecta a los atributos de ESTE elemento, no a sus hijos):
     // - <html>: InitColorSchemeScript agrega la clase light/dark antes de hidratar (guía MUI).
     // - <body>: extensiones del navegador (ej. ColorZilla: cz-shortcut-listen) inyectan atributos.
-    <html lang="es" className={roboto.className} suppressHydrationWarning>
+    <html lang="es" className={inter.variable} suppressHydrationWarning>
       <body suppressHydrationWarning>
         {/* Debe ir antes del contenido para evitar el parpadeo de tema en SSR */}
         <InitColorSchemeScript attribute="class" />

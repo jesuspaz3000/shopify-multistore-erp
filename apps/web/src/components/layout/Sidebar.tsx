@@ -11,6 +11,7 @@ import SellIcon from '@mui/icons-material/Sell';
 import SettingsIcon from '@mui/icons-material/Settings';
 import SpeedIcon from '@mui/icons-material/Speed';
 import SyncIcon from '@mui/icons-material/Sync';
+import Box from '@mui/material/Box';
 import Collapse from '@mui/material/Collapse';
 import List from '@mui/material/List';
 import ListItemButton from '@mui/material/ListItemButton';
@@ -66,7 +67,7 @@ export default function Sidebar({ tenant, shop, pathname, onNavigate, onLinkClic
   const active = activeHref(pathname, allHrefs, overview);
 
   return (
-    <nav aria-label="Navegación principal">
+    <Box component="nav" aria-label="Navegación principal" sx={{ py: 1 }}>
       {NAVIGATION.map((section, index) => (
         <List
           key={section.title ?? index}
@@ -89,7 +90,7 @@ export default function Sidebar({ tenant, shop, pathname, onNavigate, onLinkClic
                   onClick={onLinkClick}
                   onNavigate={navigateTo(href)}
                   aria-expanded={children.length > 0 ? open : undefined}
-                  sx={{ borderRadius: 1.5, mb: 0.25 }}
+                  sx={{ mb: 0.25 }}
                 >
                   <ListItemIcon>
                     <Icon fontSize="small" />
@@ -107,7 +108,7 @@ export default function Sidebar({ tenant, shop, pathname, onNavigate, onLinkClic
                           selected={active === child.href}
                           onClick={onLinkClick}
                           onNavigate={navigateTo(child.href)}
-                          sx={{ borderRadius: 1.5, mb: 0.25, pl: 7, py: 0.5 }}
+                          sx={{ mb: 0.25, pl: 6.5, py: 0.5 }}
                         >
                           <ListItemText primary={child.label} slotProps={{ primary: { variant: 'body2' } }} />
                         </ListItemButton>
@@ -120,6 +121,6 @@ export default function Sidebar({ tenant, shop, pathname, onNavigate, onLinkClic
           })}
         </List>
       ))}
-    </nav>
+    </Box>
   );
 }

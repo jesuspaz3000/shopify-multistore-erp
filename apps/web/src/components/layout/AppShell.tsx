@@ -9,7 +9,6 @@ import Drawer from '@mui/material/Drawer';
 import IconButton from '@mui/material/IconButton';
 import Snackbar from '@mui/material/Snackbar';
 import Toolbar from '@mui/material/Toolbar';
-import Typography from '@mui/material/Typography';
 import { useParams, usePathname, useRouter } from 'next/navigation';
 import { startTransition, useOptimistic, useState } from 'react';
 import ColorModeToggle from '@/components/ui/ColorModeToggle';
@@ -20,6 +19,7 @@ import { useUiStore } from '@/stores/UiStoreProvider';
 import { DRAWER_WIDTH } from './layout-sizes';
 import NavigationSkeleton from './NavigationSkeleton';
 import Sidebar from './Sidebar';
+import SidebarBrand from './SidebarBrand';
 
 type AppShellProps = {
   me: MeResponse;
@@ -55,11 +55,7 @@ export default function AppShell({ me, membership, shops, children }: AppShellPr
 
   const drawerContent = (
     <>
-      <Toolbar sx={{ px: 2.5 }}>
-        <Typography variant="subtitle1" noWrap sx={{ fontWeight: 700 }}>
-          {membership.companyName}
-        </Typography>
-      </Toolbar>
+      <SidebarBrand membership={membership} canSwitchTenant={me.memberships.length > 1} />
       <Sidebar
         tenant={membership.slug}
         shop={shop}
@@ -85,7 +81,7 @@ export default function AppShell({ me, membership, shops, children }: AppShellPr
           <ShopSwitcher tenant={membership.slug} shop={shop} shops={shops} />
           <Box sx={{ flexGrow: 1 }} />
           <ColorModeToggle />
-          <UserMenu user={me.user} companyName={membership.companyName} canSwitchTenant={me.memberships.length > 1} />
+          <UserMenu user={me.user} membership={membership} canSwitchTenant={me.memberships.length > 1} />
         </Toolbar>
       </AppBar>
 

@@ -17,6 +17,7 @@ import { TenantProvisioningService } from '../tenant-provisioning.service.js';
 import { isLocked, lockUntilFor } from './login-throttle.js';
 import { PasswordService } from './password.service.js';
 import { SessionsService } from './sessions.service.js';
+import { avatarUrl } from '../account/account.service.js';
 
 const INVALID_CREDENTIALS = 'Email o contraseña incorrectos';
 
@@ -145,6 +146,8 @@ export class AuthService {
         lastName: user.lastName,
         emailVerified: !!user.emailVerifiedAt,
         isSuperuser: user.isSuperuser,
+        avatarUrl: avatarUrl(user),
+        jobTitle: user.jobTitle,
       },
       memberships: await this.repo.listMemberships(userId),
     };

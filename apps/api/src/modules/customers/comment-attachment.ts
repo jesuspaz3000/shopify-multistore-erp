@@ -1,4 +1,4 @@
-import { sniffImage } from '../catalog/media/image-sniff.js';
+import { sniffImage } from '../../shared/storage/image-sniff.js';
 
 export type SniffedAttachment = { contentType: string; ext: string; isImage: boolean };
 
