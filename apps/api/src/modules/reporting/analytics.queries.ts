@@ -5,6 +5,7 @@ import {
   type AnalyticsMetric,
   type AnalyticsQuery,
   type AnalyticsRow,
+  type AnalyticsSummary,
   channelLabel,
   deviceLabel,
   FUNNEL_STEPS,
@@ -272,6 +273,49 @@ export function buildDashboard(shops: ShopAnalytics[], today: string): Dashboard
     cohorts: buildCohorts(
       shops.map((s) => s.cohorts),
       today,
+    ),
+  };
+}
+
+// ---------- Resumen de la página de inicio (3 consultas en vez de las del panel completo) ----------
+
+export type SummaryQueries = Record<'sales' | 'sessions' | 'products', string>;
+
+export function summaryQueries(range: AnalyticsQuery['range']): SummaryQueries {
+  const { since, until, granularity } = growthRangeQuery(range);
+  const period = `SINCE ${since} UNTIL ${until}`;
+  return {
+    sales: `FROM sales SHOW total_sales, orders TIMESERIES ${granularity} ${period} COMPARE TO previous_period`,
+    sessions: `FROM sessions SHOW sessions, sessions_that_completed_checkout TIMESERIES ${granularity} ${period} COMPARE TO previous_period`,
+    products: groupQuery('salesByProduct', period),
+  };
+}
+
+export type ShopSummary = { sales: SeriesPoint[]; sessions: SeriesPoint[]; products: AnalyticsRow[] };
+
+export function parseShopSummary(range: AnalyticsQuery['range'], rows: Record<keyof SummaryQueries, Row[]>): ShopSummary {
+  const { granularity } = growthRangeQuery(range);
+  return {
+    sales: readSeries(rows.sales, granularity, ['total_sales', 'orders']),
+    sessions: readSeries(rows.sessions, granularity, ['sessions', 'sessions_that_completed_checkout']),
+    products: readGroup('salesByProduct', rows.products),
+  };
+}
+
+/** Productos más vendidos que se muestran en el inicio. */
+export const SUMMARY_TOP_PRODUCTS = 5;
+
+export function buildSummary(shops: ShopSummary[]): Pick<AnalyticsSummary, 'totalSales' | 'orders' | 'sessions' | 'conversionRate' | 'topProducts'> {
+  const sales = mergeSeries(shops.map((s) => s.sales));
+  const sessions = mergeSeries(shops.map((s) => s.sessions));
+  return {
+    totalSales: total(sales, 'total_sales'),
+    orders: total(sales, 'orders'),
+    sessions: total(sessions, 'sessions'),
+    conversionRate: ratio(sessions, 'sessions_that_completed_checkout', 'sessions'),
+    topProducts: mergeRows(
+      shops.map((s) => s.products),
+      SUMMARY_TOP_PRODUCTS,
     ),
   };
 }

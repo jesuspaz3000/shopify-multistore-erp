@@ -84,6 +84,8 @@ const categoryIdSchema = z
 
 export const productsQuerySchema = paginationQuerySchema.extend({
   status: z.enum(PRODUCT_STATUSES).optional().catch(undefined),
+  /** "out" = agotados: controlan stock y no les queda disponible en ninguna bodega. */
+  stock: z.enum(['out']).optional().catch(undefined),
   /** Handle de una tienda: solo sus productos. Sin él ("Todas las tiendas"): el catálogo completo. */
   shop: z
     .string()

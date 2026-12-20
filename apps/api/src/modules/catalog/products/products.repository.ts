@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { likePattern, type ProductsQuery } from '@erp/contracts';
-import { and, asc, count, desc, eq, ilike, inArray, isNull, like, max, min, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, like, max, min, ne, or, type SQL, sql } from 'drizzle-orm';
 import { DB, type Database, type Tx } from '../../../shared/database/database.module.js';
 import { inventoryItems } from '../../inventory/infrastructure/persistence/inventory.schema.js';
 import { shops } from '../../shops/shops.schema.js';
@@ -18,6 +18,21 @@ export type ProductRow = typeof products.$inferSelect;
 export type InventoryItemValues = Omit<typeof inventoryItems.$inferInsert, 'id' | 'tenantId'>;
 export type VariantValues = Omit<typeof productVariants.$inferInsert, 'id' | 'tenantId' | 'productId' | 'inventoryItemId'>;
 
+/**
+ * Producto agotado (como en Shopify): alguna variante vigente controla stock y entre todas no les queda
+ * disponible en ninguna bodega. Los que no controlan stock nunca están agotados.
+ */
+export function productOutOfStock(): SQL {
+  return sql`(exists (
+      select 1 from product_variants v join inventory_items i on i.id = v.inventory_item_id
+      where v.product_id = "products"."id" and v.deleted_at is null and i.tracked)
+    and coalesce((
+      select sum(l.available) from product_variants v
+      join inventory_items i on i.id = v.inventory_item_id
+      join inventory_levels l on l.inventory_item_id = i.id
+      where v.product_id = "products"."id" and v.deleted_at is null and i.tracked), 0) <= 0)`;
+}
+
 @Injectable()
 export class ProductsRepository {
   constructor(@Inject(DB) private readonly db: Database) {}
@@ -30,9 +45,10 @@ export class ProductsRepository {
    * Productos vigentes de la empresa, con estado, búsqueda (título, marca, tipo, SKU o código de barras)
    * y tienda (shopId: los vinculados a esa tienda de Shopify o importados desde ella).
    */
-  private filter(tenantId: number, query?: Pick<ProductsQuery, 'q' | 'status'>, shopId?: number) {
+  private filter(tenantId: number, query?: Pick<ProductsQuery, 'q' | 'status' | 'stock'>, shopId?: number) {
     const filters = [eq(products.tenantId, tenantId), isNull(products.deletedAt)];
     if (query?.status) filters.push(eq(products.status, query.status));
+    if (query?.stock === 'out') filters.push(productOutOfStock());
     if (shopId) {
       filters.push(
         or(
@@ -104,7 +120,7 @@ export class ProductsRepository {
   }
 
   /** Ids de todos los productos que cumplen el filtro, en el orden de la lista (exportación). */
-  async filteredIds(tenantId: number, query: Pick<ProductsQuery, 'q' | 'status'>, shopId?: number, tx: Executor = this.db): Promise<number[]> {
+  async filteredIds(tenantId: number, query: Pick<ProductsQuery, 'q' | 'status' | 'stock'>, shopId?: number, tx: Executor = this.db): Promise<number[]> {
     const rows = await tx
       .select({ id: products.id })
       .from(products)

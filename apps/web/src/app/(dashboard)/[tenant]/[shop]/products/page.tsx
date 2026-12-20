@@ -36,6 +36,7 @@ async function ProductsSection({ params, searchParams }: Pick<Props, 'params' | 
   const query = productsQuerySchema.parse({
     ...readTableQuery(search),
     status: firstParam(search, 'status'),
+    stock: firstParam(search, 'stock'),
     shop: shop === 'all' ? undefined : shop,
   });
   const [page, shops] = await Promise.all([getProductsPage(tenant, query), getShopOptions(tenant)]);
@@ -50,7 +51,8 @@ async function ProductsSection({ params, searchParams }: Pick<Props, 'params' | 
       shop={currentShop?.handle ?? null}
       searchQuery={query.q}
       status={query.status}
-      filtered={!!query.q || !!query.status}
+      stock={query.stock}
+      filtered={!!query.q || !!query.status || !!query.stock}
       canWrite={can(membership, 'catalog:write')}
       syncShops={can(membership, 'catalog:write') ? shops.filter((s) => s.connected && (shop === 'all' || s.handle === shop)) : []}
     />

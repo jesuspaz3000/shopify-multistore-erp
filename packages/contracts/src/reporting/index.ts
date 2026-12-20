@@ -91,6 +91,11 @@ export type AnalyticsDashboard = {
   cohorts: AnalyticsCohort[];
 };
 
+/** Resumen de la página de inicio: los indicadores principales y los productos más vendidos del periodo. */
+export type AnalyticsSummary = Pick<AnalyticsDashboard, 'range' | 'granularity' | 'currency' | 'timezone' | 'shops' | 'totalSales' | 'orders' | 'sessions' | 'conversionRate'> & {
+  topProducts: AnalyticsRow[];
+};
+
 /** Nombre en español de los dispositivos y canales que devuelve Shopify. */
 export function deviceLabel(device: string): string {
   const map: Record<string, string> = { desktop: 'Escritorio', mobile: 'Móvil', tablet: 'Tableta', 'smart tv': 'Smart TV', other: 'Otro' };

@@ -1,6 +1,4 @@
 import Box from '@mui/material/Box';
-import Card from '@mui/material/Card';
-import CardContent from '@mui/material/CardContent';
 import Grid from '@mui/material/Grid';
 import Paper from '@mui/material/Paper';
 import Skeleton from '@mui/material/Skeleton';
@@ -165,7 +163,7 @@ export function ProductFormSkeleton() {
   );
 }
 
-/** Resumen: saludo y tarjetas de indicadores. */
+/** Resumen (inicio): saludo, indicadores de ventas, pendientes y números del negocio. */
 export function OverviewSkeleton() {
   return (
     <Stack spacing={3} aria-busy="true" aria-label="Cargando">
@@ -173,24 +171,15 @@ export function OverviewSkeleton() {
         <TextSkeleton variant="h5" width={220} />
         <TextSkeleton width={300} />
       </Box>
-      <Grid container spacing={2}>
-        {Array.from({ length: 4 }, (_, i) => (
-          <Grid key={i} size={{ xs: 12, sm: 6, lg: 3 }}>
-            <Card variant="outlined">
-              <CardContent>
-                <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
-                  <Skeleton variant="circular" width={24} height={24} />
-                  <Box sx={{ flex: 1 }}>
-                    <TextSkeleton width="60%" />
-                    <TextSkeleton variant="h5" width={40} />
-                  </Box>
-                </Stack>
-              </CardContent>
-            </Card>
-          </Grid>
-        ))}
+      <Skeleton variant="rounded" height={132} sx={{ borderRadius: 3 }} />
+      <Grid container spacing={3}>
+        <Grid size={{ xs: 12, md: 7, lg: 8 }}>
+          <Skeleton variant="rounded" height={220} sx={{ borderRadius: 3 }} />
+        </Grid>
+        <Grid size={{ xs: 12, md: 5, lg: 4 }}>
+          <Skeleton variant="rounded" height={200} sx={{ borderRadius: 3 }} />
+        </Grid>
       </Grid>
-      <Skeleton variant="rounded" height={72} />
     </Stack>
   );
 }

@@ -770,6 +770,42 @@ describe('API (e2e)', () => {
         await app.get<Database>(DB).update(shopifyStockPushes).set({ attempts: 6, nextAttemptAt: new Date() }).where(eq(shopifyStockPushes.status, 'pending'));
         await pusher.processDue();
         expect(await lastPushStatus()).toMatchObject({ status: 'error' });
+
+        // Página de sincronización: el envío con error aparece con su producto, la bodega y el mensaje.
+        const overview = (await a.agent.get(`${t}/sync`).expect(200)).body;
+        expect(overview.shops).toEqual([expect.objectContaining({ id: shop.id, handle: shop.handle, connected: true, lastSync: null })]); // aún no se revisó
+        expect(overview.queues.find((q: { kind: string }) => q.kind === 'stock')).toMatchObject({ failed: 1, retrying: 0, pending: 0 });
+        expect(overview.queues.map((q: { kind: string }) => q.kind)).toEqual(['product', 'stock', 'collection', 'customer', 'company', 'segment']);
+        expect(overview.issuesTotal).toBe(1);
+        const [issue] = overview.issues;
+        expect(issue).toMatchObject({
+          kind: 'stock',
+          status: 'failed',
+          message: 'Shopify: Ubicación inactiva',
+          attempts: 7,
+          nextAttemptAt: null,
+          shop: { id: shop.id },
+          entity: { id: poleraId, deleted: false, detail: expect.stringContaining('Almacén Central · -2') },
+        });
+        expect((await a.agent.get(`${t}/sync?shop=${shop.handle}`).expect(200)).body.issuesTotal).toBe(1);
+        await a.agent.get(`${t}/sync?shop=no-existe`).expect(404);
+        // Otra empresa no lo ve ni lo puede tocar.
+        expect((await b.agent.get(`/tenants/${b.slug}/sync`).expect(200)).body).toMatchObject({ issues: [], issuesTotal: 0 });
+        await b.agent.post(`/tenants/${b.slug}/sync/issues/stock/${issue.id}/retry`).expect(404);
+        await a.agent.post(`${t}/sync/issues/bogus/${issue.id}/retry`).expect(400);
+        // Descartar: deja de figurar; ya no se puede descartar otra vez.
+        expect((await a.agent.post(`${t}/sync/issues/stock/${issue.id}/discard`).expect(200)).body).toEqual({ affected: 1 });
+        expect(await lastPushStatus()).toMatchObject({ status: 'skipped' });
+        expect((await a.agent.get(`${t}/sync`).expect(200)).body.issuesTotal).toBe(0);
+        await a.agent.post(`${t}/sync/issues/stock/${issue.id}/discard`).expect(409);
+        // Vuelve a error (como si se hubiera agotado) y se reintenta con "Reintentar todos" de la página.
+        await app.get<Database>(DB).update(shopifyStockPushes).set({ status: 'error' }).where(eq(shopifyStockPushes.id, issue.id));
+        expect((await a.agent.post(`${t}/sync/retry`).send({ kind: 'stock' }).expect(200)).body).toEqual({ affected: 1 });
+        expect(await lastPushStatus()).toMatchObject({ status: 'pending' });
+        expect((await app.get<Database>(DB).select().from(shopifyStockPushes).where(eq(shopifyStockPushes.id, issue.id)))[0]).toMatchObject({ attempts: 0, lastError: null });
+        const audits = await app.get<Database>(DB).select().from(auditLogs).where(eq(auditLogs.entityType, 'ShopifyPush')).orderBy(auditLogs.id);
+        expect(audits.map((x) => x.action)).toEqual(['DISCARD', 'RETRY']);
+        await app.get<Database>(DB).update(shopifyStockPushes).set({ status: 'error', attempts: 6 }).where(eq(shopifyStockPushes.id, issue.id));
         failStockPushes = false;
         expect((await a.agent.post(`${t}/inventory/shopify-pushes/retry`).expect(200)).body).toEqual({ retried: 1 });
         await pusher.processDue();
@@ -1293,6 +1329,12 @@ describe('API (e2e)', () => {
           );
           return json({ data: { orders: page(found.slice(0, variables.first)), ordersCount: { count: found.length } } });
         }
+        if (name === 'OrderPendingCounts') {
+          const open = remoteOrders.filter((o) => !o.closed);
+          const toFulfill = open.filter((o) => ['UNFULFILLED', 'PARTIALLY_FULFILLED'].includes(o.displayFulfillmentStatus)).length;
+          const unpaid = open.filter((o) => ['PENDING', 'AUTHORIZED', 'PARTIALLY_PAID', 'EXPIRED'].includes(o.displayFinancialStatus)).length;
+          return json({ data: { toFulfill: { count: toFulfill }, unpaid: { count: unpaid } } });
+        }
         if (name === 'OrderDetail') return json({ data: { order: orderById(variables.id) ?? null } });
         if (name === 'OrderNeighbors') return json({ data: { newer: { nodes: [] }, older: { nodes: [] } } });
         if (name === 'OrdersFulfillTime') return json({ data: { orders: { nodes: remoteOrders.map((o) => ({ createdAt: o.createdAt, fulfillments: o.fulfillments.map((f) => ({ createdAt: f.createdAt })) })) } } });
@@ -1390,6 +1432,9 @@ describe('API (e2e)', () => {
           const n = draftNumber(variables.id);
           return json({ data: { draftOrder: liveDraft(n) ? draftNode(n) : null } });
         }
+        if (name === 'OpenDraftsCount') {
+          return json({ data: { draftOrdersCount: { count: drafts.map((_, i) => i + 1).filter(liveDraft).map(draftNode).filter((d) => d.status === 'OPEN').length } } });
+        }
         if (name === 'DraftOrdersList') {
           const q: string = variables.query ?? '';
           const status = /status:(\w+)/.exec(q)?.[1]?.toUpperCase();
@@ -1420,6 +1465,10 @@ describe('API (e2e)', () => {
         if (name === 'AnalyticsShopifyql') {
           const q: string = variables.query;
           if (q.startsWith('FROM sales SHOW gross_sales')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ hour: '2026-12-17T05:00:00Z', comparison_hour__previous_period: '2026-12-16T05:00:00Z', gross_sales: '120', total_sales: '100', orders: '2', customers: '2', returning_customers: '1', average_order_value: '50', comparison_gross_sales__previous_period: '60' }] }, parseErrors: [] } } });
+          // Resumen del inicio.
+          if (q.startsWith('FROM sales SHOW total_sales, orders TIMESERIES')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ hour: '2026-12-17T05:00:00Z', comparison_hour__previous_period: '2026-12-16T05:00:00Z', total_sales: '100', orders: '2', comparison_total_sales__previous_period: '80', comparison_orders__previous_period: '1' }] }, parseErrors: [] } } });
+          if (q.startsWith('FROM sessions SHOW sessions, sessions_that_completed_checkout TIMESERIES')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ hour: '2026-12-17T05:00:00Z', comparison_hour__previous_period: '2026-12-16T05:00:00Z', sessions: '10', sessions_that_completed_checkout: '1' }] }, parseErrors: [] } } });
+          if (q.startsWith('FROM sales SHOW total_sales GROUP BY product_title') && !q.includes('COMPARE')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ product_title: 'Tabla', total_sales: '100' }] }, parseErrors: [] } } });
           if (q.startsWith('FROM sessions SHOW online_store_visitors')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ online_store_visitors: '3' }] }, parseErrors: [] } } });
           if (q.startsWith('FROM sessions SHOW sessions GROUP BY session_country, session_city, session_latitude')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ session_country: 'Peru', session_city: 'Lima', session_latitude: '-12.05', session_longitude: '-77.04', sessions: '3' }] }, parseErrors: [] } } });
           if (q.startsWith('FROM sessions SHOW sessions GROUP BY session_device_type')) return json({ data: { shopifyqlQuery: { tableData: { rows: [{ session_device_type: 'mobile', sessions: '7' }] }, parseErrors: [] } } });
@@ -1846,6 +1895,39 @@ describe('API (e2e)', () => {
         await a.agent.get(`${t}/orders/drafts/${other.id}`).expect(404);
         expect((await a.agent.get(`${t}/orders/drafts`).expect(200)).body.total).toBe(3);
         expect((await a.agent.get(`${t}/orders`).expect(200)).body.total).toBe(4);
+
+        // Inicio: lo pendiente (de Shopify y del ERP) y los números del negocio.
+        const home = (await a.agent.get(`${t}/home`).expect(200)).body;
+        const openOrders = remoteOrders.filter((o) => !o.closed);
+        expect(home.orders).toEqual({
+          toFulfill: openOrders.filter((o) => o.displayFulfillmentStatus === 'UNFULFILLED').length,
+          unpaid: openOrders.filter((o) => o.displayFinancialStatus === 'PENDING').length,
+          openDrafts: (await a.agent.get(`${t}/orders/drafts?tab=open`).expect(200)).body.total,
+          failed: [],
+        });
+        expect(home).toMatchObject({
+          shops: { total: 1, connected: 1 },
+          products: { total: expect.any(Number), active: expect.any(Number), outOfStock: expect.any(Number) },
+          customers: { total: expect.any(Number) },
+          locations: { total: expect.any(Number) },
+          sync: { failed: 0, retrying: 0 },
+        });
+        // "Agotados" del inicio = el filtro de la lista de productos.
+        const outList = (await a.agent.get(`${t}/products?stock=out&pageSize=100`).expect(200)).body;
+        expect(outList.total).toBe(home.products.outOfStock);
+        expect((await a.agent.get(`${t}/products?stock=nada`).expect(200)).body.total).toBe(home.products.total);
+        expect((await a.agent.get(`${t}/home?shop=${shop.handle}`).expect(200)).body.shops.total).toBe(1);
+        await a.agent.get(`${t}/home?shop=no-existe`).expect(404);
+        // Otra empresa ve solo lo suyo (sin tiendas conectadas: no consulta pedidos).
+        expect((await b.agent.get(`/tenants/${b.slug}/home`).expect(200)).body).toMatchObject({ shops: { connected: 0 }, orders: null });
+        // Resumen de ventas del inicio (3 consultas ShopifyQL).
+        const summary = (await a.agent.get(`${t}/analytics/summary?range=today`).expect(200)).body;
+        expect(summary).toMatchObject({
+          range: 'today', currency: 'PEN', shops: { included: [{ id: shop.id }] },
+          totalSales: { value: 100, previous: 80 }, orders: { value: 2, previous: 1 }, sessions: { value: 10 }, conversionRate: { value: 0.1 },
+          topProducts: [{ label: 'Tabla', value: 100 }],
+        });
+        expect(summary.totalSales.series).toHaveLength(1);
 
         // Importar: trae los clientes con su dirección y suscripción.
         const imported = (await a.agent.post(`${t}/shops/${shop.id}/shopify/import`).expect(200)).body;

@@ -41,7 +41,9 @@ type Props = {
   shop: string | null;
   searchQuery?: string;
   status?: ProductStatus;
-  /** Hay algún filtro activo (búsqueda o estado). */
+  /** "out" = solo los agotados (viene del inicio). */
+  stock?: 'out';
+  /** Hay algún filtro activo (búsqueda, estado o agotados). */
   filtered: boolean;
   canWrite: boolean;
   /** Tiendas conectadas que el botón "Sincronizar" revisa (vacío = sin botón). */
@@ -82,7 +84,7 @@ function InventoryText({ product }: { product: ProductListItem }) {
 }
 
 /** Catálogo maestro: pestañas por estado, búsqueda, selección y acciones en bloque. */
-export default function ProductsTable({ tenant, basePath, page, shopName, shop, searchQuery, status, filtered, canWrite, syncShops }: Props) {
+export default function ProductsTable({ tenant, basePath, page, shopName, shop, searchQuery, status, stock, filtered, canWrite, syncShops }: Props) {
   const router = useRouter();
   const notify = useUiStore((s) => s.notify);
   const { setParams } = useTableParams();
@@ -231,6 +233,9 @@ export default function ProductsTable({ tenant, basePath, page, shopName, shop, 
                   <Tab key={t.value} value={t.value} label={t.label} />
                 ))}
               </Tabs>
+              {stock === 'out' && (
+                <Chip size="small" label="Solo agotados" onDelete={() => setParams({ stock: '', page: 1 })} sx={{ ml: 'auto', mr: 1 }} />
+              )}
             </Stack>
           </Paper>
           <Box sx={{ '& > .MuiPaper-root': { borderTopLeftRadius: 0, borderTopRightRadius: 0 } }}>
@@ -280,7 +285,8 @@ export default function ProductsTable({ tenant, basePath, page, shopName, shop, 
         selectedIds={ids}
         q={searchQuery}
         status={status}
-        matches={filtered ? page.total : null}
+        // El filtro de agotados no se aplica al exportar: sin él, "los que coinciden" no sería lo que se ve.
+        matches={filtered && !stock ? page.total : null}
       />
 
       <ConfirmDialog

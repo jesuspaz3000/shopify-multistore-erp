@@ -14,5 +14,6 @@ import { OrdersService } from './orders.service.js';
   // Borradores primero: sus rutas estáticas (orders/drafts) van antes que orders/:orderId.
   controllers: [DraftOrdersController, OrdersController],
   providers: [OrdersService, DraftOrdersService],
+  exports: [OrdersService],
 })
 export class OrdersModule {}

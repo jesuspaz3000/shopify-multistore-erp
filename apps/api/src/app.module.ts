@@ -4,6 +4,7 @@ import { envSchema } from './config/env.schema.js';
 import { AuditModule } from './modules/audit/index.js';
 import { CatalogModule } from './modules/catalog/index.js';
 import { CustomersModule } from './modules/customers/index.js';
+import { HomeModule } from './modules/home/index.js';
 import { IdentityModule } from './modules/identity/index.js';
 import { InventoryModule } from './modules/inventory/index.js';
 import { MarketingModule } from './modules/marketing/index.js';
@@ -11,6 +12,7 @@ import { OrdersModule } from './modules/orders/index.js';
 import { ReportingModule } from './modules/reporting/index.js';
 import { ShopifyModule } from './modules/shopify/index.js';
 import { ShopsModule } from './modules/shops/index.js';
+import { SyncModule } from './modules/sync/index.js';
 import { HealthModule } from './shared/health/health.module.js';
 import { RateLimitModule } from './shared/http/rate-limit.js';
 
@@ -35,6 +37,8 @@ import { RateLimitModule } from './shared/http/rate-limit.js';
     MarketingModule,
     OrdersModule,
     ReportingModule,
+    SyncModule,
+    HomeModule,
   ],
 })
 export class AppModule {}

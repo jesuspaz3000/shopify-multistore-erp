@@ -1,11 +1,11 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { type AnalyticsDashboard, type AnalyticsQuery, type GrowthShopRef, growthRangeQuery, type LiveQuery, type LiveView } from '@erp/contracts';
+import { type AnalyticsDashboard, type AnalyticsQuery, type AnalyticsSummary, type GrowthShopRef, growthRangeQuery, type LiveQuery, type LiveView } from '@erp/contracts';
 import { and, asc, eq } from 'drizzle-orm';
 import { DB, type Database } from '../../shared/database/database.module.js';
 import type { TenantContext } from '../../shared/http/request-context.js';
 import { ShopifyConnectionService } from '../shopify/index.js';
 import { shops } from '../shops/shops.schema.js';
-import { analyticsQueries, buildDashboard, parseShopAnalytics, type Row } from './analytics.queries.js';
+import { analyticsQueries, buildDashboard, buildSummary, parseShopAnalytics, parseShopSummary, type Row, summaryQueries } from './analytics.queries.js';
 import { buildLive, liveQueries, parseShopLive } from './live.queries.js';
 
 /** Shopify actualiza estos informes cada pocos minutos: no hace falta consultarlos en cada visita. */
@@ -57,6 +57,21 @@ export class AnalyticsService {
       timezone: r.timezone,
       shops: r.shops,
       ...buildDashboard(r.data, todayIn(r.timezone ?? r.firstZone)),
+    };
+  }
+
+  /** Resumen del inicio: ventas, pedidos, sesiones, conversión y productos más vendidos (3 consultas por tienda). */
+  async summary(tenant: TenantContext, query: AnalyticsQuery): Promise<AnalyticsSummary> {
+    const r = await this.collect(tenant, query.shop, (shop) =>
+      this.cached(`${shop.id}|summary|${query.range}`, CACHE_MS, async () => parseShopSummary(query.range, await this.run(tenant.tenantId, shop.id, summaryQueries(query.range)))),
+    );
+    return {
+      range: query.range,
+      granularity: growthRangeQuery(query.range).granularity,
+      currency: r.currency,
+      timezone: r.timezone,
+      shops: r.shops,
+      ...buildSummary(r.data),
     };
   }
 

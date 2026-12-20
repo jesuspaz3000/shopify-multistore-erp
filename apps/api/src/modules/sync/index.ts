@@ -1,2 +1,3 @@
-// API publica de sincronizacion multi-tienda (resource_links, sync_jobs, sync_states): lo unico que otros modulos pueden importar.
-export {};
+// API pública de sincronización: lo único que otros módulos pueden importar (las tablas, en infrastructure/persistence/sync.schema.ts).
+export { SyncModule } from './sync.module.js';
+export { SyncService } from './sync.service.js';

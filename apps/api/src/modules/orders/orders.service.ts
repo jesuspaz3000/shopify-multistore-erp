@@ -13,6 +13,7 @@ import {
   type OrderLookupResult,
   type OrderMetric,
   type OrderMetrics,
+  type OrderPendingCounts,
   type OrderPaymentTerms,
   type OrdersPage,
   type OrderShopRef,
@@ -52,10 +53,13 @@ import {
   ORDER_OPEN,
   ORDER_QUERY,
   ORDER_UPDATE,
+  OPEN_DRAFTS_COUNT_QUERY,
   ORDERS_QUERY,
   orderGid,
   ordersSearch,
   PAYMENT_TERMS_QUERY,
+  PENDING_COUNTS_QUERY,
+  type PendingCountsResponse,
   SHOPIFYQL_QUERY,
   type ShopifyCalculated,
   type ShopifyOrderDetail,
@@ -148,6 +152,37 @@ export class OrdersService {
   }
 
   /** Indicadores de hoy (en la zona horaria de cada tienda), sumados entre las tiendas. */
+  /**
+   * Lo pendiente para el inicio: pedidos por preparar, por cobrar y borradores abiertos (sumados entre tiendas).
+   * openDrafts es null si ninguna tienda dio el permiso de borradores.
+   */
+  async pendingCounts(tenant: TenantContext, handle: string | undefined): Promise<OrderPendingCounts> {
+    const list = await this.shopsFor(tenant, handle);
+    const result: OrderPendingCounts = { toFulfill: 0, unpaid: 0, openDrafts: null, failed: [] };
+    await Promise.all(
+      list.map(async (shop) => {
+        const [orders, drafts] = await Promise.allSettled([
+          this.shopify.graphql<PendingCountsResponse>(tenant.tenantId, shop.id, PENDING_COUNTS_QUERY, {
+            fulfill: ordersSearch('unfulfilled', undefined),
+            unpaid: ordersSearch('unpaid', undefined),
+          }),
+          this.shopify.graphql<{ draftOrdersCount: { count: number } | null }>(tenant.tenantId, shop.id, OPEN_DRAFTS_COUNT_QUERY),
+        ]);
+        if (orders.status === 'rejected') {
+          const message = orders.reason instanceof Error ? orders.reason.message : String(orders.reason);
+          if (!isMissingScope(message)) this.logger.warn('No se pudieron contar los pedidos pendientes', { shopId: shop.id, message });
+          result.failed.push({ id: shop.id, name: shop.name, message: isMissingScope(message) ? MISSING_SCOPE : message });
+        } else {
+          result.toFulfill += orders.value.toFulfill?.count ?? 0;
+          result.unpaid += orders.value.unpaid?.count ?? 0;
+        }
+        if (drafts.status === 'fulfilled') result.openDrafts = (result.openDrafts ?? 0) + (drafts.value.draftOrdersCount?.count ?? 0);
+      }),
+    );
+    result.failed.sort((a, b) => a.id - b.id);
+    return result;
+  }
+
   async metrics(tenant: TenantContext, handle: string | undefined): Promise<OrderMetrics> {
     const list = await this.shopsFor(tenant, handle);
     const missingScope: OrderShopRef[] = [];

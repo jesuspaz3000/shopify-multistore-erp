@@ -226,6 +226,20 @@ const TAB_QUERIES: Record<OrderTab, string | null> = {
   archived: 'status:closed',
 };
 
+/** Pedidos por preparar y por cobrar (como las pestañas de la lista) para el inicio. */
+export const PENDING_COUNTS_QUERY = /* GraphQL */ `
+  query OrderPendingCounts($fulfill: String!, $unpaid: String!) {
+    toFulfill: ordersCount(query: $fulfill, limit: 10000) { count }
+    unpaid: ordersCount(query: $unpaid, limit: 10000) { count }
+  }
+`;
+export const OPEN_DRAFTS_COUNT_QUERY = /* GraphQL */ `
+  query OpenDraftsCount {
+    draftOrdersCount(query: "status:open", limit: 10000) { count }
+  }
+`;
+export type PendingCountsResponse = { toFulfill: { count: number } | null; unpaid: { count: number } | null };
+
 /** Búsqueda de Shopify para la pestaña y el texto (las comillas del usuario no rompen la consulta). */
 export function ordersSearch(tab: OrderTab, q: string | undefined): string | null {
   const text = q?.replace(/["\\()]/g, ' ').replace(/\s+/g, ' ').trim();

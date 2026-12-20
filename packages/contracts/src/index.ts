@@ -7,6 +7,7 @@ z.config(z.locales.es());
 export * from './catalog/index.js';
 export * from './common/index.js';
 export * from './customers/index.js';
+export * from './home/index.js';
 export * from './identity/index.js';
 export * from './inventory/index.js';
 export * from './locations/index.js';
